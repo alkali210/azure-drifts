@@ -1,4 +1,5 @@
-// Positions and painted sizes are specified in opening-frame heights.
+export const TRACK = 96
+// Backdrop coordinates and painted sizes are in viewport heights.
 // y grows upward. The vanishing point is slightly below the optical axis.
 export function compose(place) {
   let rng = 3051
@@ -10,8 +11,7 @@ export function compose(place) {
   const high = (...a) => card(1, ...a),
     distance = (...a) => card(2, ...a),
     massif = (...a) => card(3, ...a)
-  const sea = (...a) => card(4, ...a),
-    near = (...a) => card(5, ...a)
+  const sea = (...a) => card(4, ...a)
 
   // Frayed horizontal strokes over a glaze of deep blue.
   high('veil', 0, 0.308, 2.95, 0.724, 1460, { opacity: 0.16, mist: 0, cool: 0, gain: 0.74 })
@@ -117,22 +117,15 @@ export function compose(place) {
     )
   }
 
-  // The river of shadow. Planes below the sightline are progressively
-  // thinner as they approach the vanishing point.
+  // The aerial perspective of the skyline is painted at infinity. The valley
+  // below it remains in view through gaps in the banks.
   sea('channel', -0.02, -0.514, 2.44, 0.766, 263, { mist: 0.045, gain: 0.71, cool: 0.72 })
   sea('rift', 0.052, -0.305, 1.562, 0.695, 261, { mist: 0.046, gain: 0.911, cool: 0.4 })
-  sea('furrow', 0.153, -0.411, 1.604, 0.736, 260, {
-    mist: 0.048,
-    gain: 0.922,
-    cool: 0.35,
-    opacity: 0.987,
-    angle: 0.163,
-  })
+  sea('furrow', 0, 0, 1, 1, 260, { ground: true, mist: 0.048, gain: 0.942, cool: 0.36 })
   sea('headland', 1.023, -0.238, 1.38, 0.691, 259, { mist: 0.092, gain: 0.81, cool: 0.45 })
   sea('headland', -1.26, -0.246, 1.57, 0.674, 257, { mist: 0.1, gain: 0.9, cool: 0.61 })
   sea('strata', -0.235, -0.109, 1.134, 0.164, 245, { mist: 0.23, gain: 0.89, cool: 0.58, opacity: 0.61 })
   sea('strata', 0.82, -0.112, 1.047, 0.143, 243, { mist: 0.25, gain: 0.96, cool: 0.55, opacity: 0.64 })
-  sea('mistral', 0.16, -0.237, 0.56, 0.113, 238, { angle: -0.046, mist: 0.23, cool: 0.62, opacity: 0.59 })
   sea('mistral', -0.247, -0.327, 0.557, 0.196, 233, {
     angle: 0.09,
     mist: 0.12,
@@ -142,202 +135,191 @@ export function compose(place) {
   })
   sea('wakes', 0.039, -0.119, 0.418, 0.021, 227, { mist: 0.31, gain: 1.12 })
   sea('breeze', -0.12, -0.094, 0.688, 0.027, 225, { opacity: 0.76, gain: 1.075 })
-  sea('spray', 0.39, -0.174, 0.53, 0.114, 224, { mist: 0.21, gain: 1.12, opacity: 0.91 })
-  for (let i = 0; i < 6; i++) {
-    const d = i / 5
-    for (let j = 0; j < 10; j++) {
-      const x = between(-0.84, 0.84)
-      const y = -0.084 - Math.pow(d, 1.64) * 0.387 + between(-0.013, 0.012)
-      const w = between(0.038, 0.176) * (0.53 + d)
-      const shade = Math.abs(x - 0.112 * Math.sin(7 * d)) < 0.151 + d * 0.117
-      sea(
-        choose(['spray', 'opal', 'mistral', 'breeze', 'wakelet', 'tassel']),
-        x,
-        y,
-        w,
-        w * between(0.098, 0.302),
-        218 - i * 15 + rnd() * 5,
-        {
-          opacity: shade ? 0.075 : 0.627,
-          mist: 0.32 * (1 - d),
-          gain: shade ? 0.98 : 1.13,
-          cool: 0.6,
-          angle: -x * d * 0.316,
-          wind: 0.003,
-          fog: 0.13,
-        },
-      )
-    }
+
+  // From here all dimensions are in world units. A marker is a permanent
+  // position along the course, measured in the direction of flight.
+  const world = (layer, id, marker, x, y, w, h, props = {}) => {
+    place(layer, id, x, y, w, marker, { height: h, alongTrack: true, ...props })
   }
-  // Small groups of detached vapor below the flight path. These sit at
-  // roughly the same altitude, so their apparent sizes and speeds increase
-  // together as they pass underneath the camera.
-  const trails = [
-    [-6.9, -6.3, 39, 0.15, 1],
-    [4.4, -7.8, 45, 0.74, 0.85],
-    [-1.2, -7.1, 32, 0.57, 0.74],
-    [9.5, -7.2, 37, 0.37, 0.85],
-    [2.6, -6.5, 69, 0.93, 0.83],
-    [-8.3, -7.3, 68, 0.71, 1.42],
-  ]
-  for (const [x, y, z, s, size] of trails) {
-    for (let i = 0; i < 7; i++) {
-      const depth = z + between(-3.3, 7.6)
-      const dx = x + between(-1.5, 1.8),
-        dy = y + between(-0.47, 0.34)
-      const w = (between(0.734, 2.79) / depth) * size
-      sea(
-        choose(['drift', 'mistral', 'spray', 'ravel', 'wavelet']),
-        dx / depth,
-        -0.052 + dy / depth,
-        w,
-        w * between(0.31, 0.56),
-        depth,
-        {
-          pass: s,
-          opacity: between(0.74, 0.98),
-          mist: between(0.07, 0.225),
-          gain: 1.27,
-          cool: 0.45,
-          angle: -dx * 0.044 + between(-0.18, 0.08),
-          in: 0.205,
-          out: 0.77,
-        },
-      )
-    }
-  }
+  const bank = (...args) => world(5, ...args)
+  const lower = (...args) => world(4, ...args)
 
-  sea('wavelet', 0.234, -0.286, 0.441, 0.21, 104, {
-    angle: -0.16,
-    gain: 1.211,
-    mist: 0.14,
-    opacity: 0.812,
-    pass: 0.335,
+  // Two rocky outcrops hang below the high citadel. They move apart
+  // in projection as we fly through the gap.
+  const landmark = (id, s, x, y, w, h, props) => lower(id, s, x, y, w, h, { landmark: true, ...props })
+  landmark('bastion', 76, 18.74, 6.24, 18.46, 12.15, { island: true, mist: 0.087, gain: 1.121 })
+  landmark('tassel', 74.35, 19.8, 2.75, 13.56, 2.51, {
+    opacity: 0.842,
+    mist: 0.196,
+    gain: 1.136,
+    angle: 0.058,
   })
-  sea('wavelet', -0.039, -0.391, 0.264, 0.08, 94, {
-    angle: 0.343,
-    gain: 1.247,
-    mist: 0.1,
-    opacity: 0.675,
-    pass: 0.791,
-  })
-  sea('shards', 0.041, -0.21, 0.152, 0.024, 123, { angle: -0.158, gain: 1.22, mist: 0.137, opacity: 0.392 })
-  sea('lagoon', 0.503, -0.371, 0.652, 0.371, 126, { gain: 0.984, mist: 0.143, cool: 0.36 })
-  sea('bastion', 0.104, 0.043, 0.349, 0.236, 133, { island: true, mist: 0.103, gain: 1.148 })
-  sea('needle', 0.286, -0.027, 0.103, 0.063, 132, { island: true, mist: 0.636, gain: 1.11 })
-  sea('meadow', -0.398, -0.067, 0.217, 0.115, 131, { island: true, mist: 0.294, gain: 1.112 })
-  sea('wakelet', -0.379, -0.102, 0.282, 0.074, 127.5, { gain: 1.164, mist: 0.23, opacity: 0.858 })
-  sea('tassel', 0.149, -0.027, 0.274, 0.069, 129, { opacity: 0.91, mist: 0.31, gain: 1.1, angle: 0.04 })
-  sea('wakes', 0.114, 0.026, 0.398, 0.029, 135, { opacity: 0.76, mist: 0.31, gain: 1.16, angle: 0.062 })
-  sea('brume', 0.05, -0.078, 0.488, 0.08, 127, { opacity: 0.74, mist: 0.4 })
+  landmark('wakes', 77, 19.1, 4.47, 19.3, 2.63, { gain: 1.138, angle: 0.063 })
+  landmark('meadow', 56, -17.5, -1.24, 10.75, 6.39, { island: true, gain: 1.092, mist: 0.15 })
+  landmark('needle', 22, -16.4, 3.71, 8.25, 5.43, { island: true, gain: 1.04, mist: 0.19 })
+  landmark('wakelet', 53, -17.2, -3.32, 14.9, 2.6, { gain: 1.14, opacity: 0.82 })
+  landmark('plume', 20.4, -16.1, 2.31, 8.13, 1.71, { gain: 1.11, opacity: 0.63 })
+  landmark('silk', 51, -16, -3.5, 9.3, 1.5, { gain: 1.064, opacity: 0.69 })
 
-  // Deep blue cliffs of cloud in the foreground. Each large shape gets
-  // a separate patch of low shadow, scattered vapor and a shoulder of light.
-  near('larch', -1.052, 0.049, 1.222, 1.287, 125, { mist: 0.055, cool: 0.51, gain: 1.014 })
-  near('headland', -0.966, -0.178, 1.141, 0.783, 123, { mist: 0.073, cool: 0.61, gain: 0.87 })
-  near('slate', -0.749, -0.072, 0.81, 0.58, 121, { mist: 0.094, cool: 0.36, gain: 1.164 })
-  near('ember', -0.428, -0.224, 0.471, 0.268, 118, { opacity: 0.88, mist: 0.162, gain: 0.923 })
-  near('shards', -0.588, -0.254, 0.484, 0.272, 116, {
-    opacity: 0.682,
-    mist: 0.115,
-    gain: 0.992,
-    angle: -0.067,
-  })
-  near('silk', -0.55, -0.143, 0.688, 0.112, 117, { opacity: 0.51, mist: 0.21 })
-  near('lobe', 1.021, -0.116, 0.957, 0.847, 115, { mist: 0.087, gain: 1.062, cool: 0.41 })
-  near('rushing', 0.958, -0.367, 0.922, 0.681, 113, { mist: 0.097, cool: 0.49, gain: 1.013 })
-  near('opal', -0.632, -0.472, 0.936, 0.536, 107, { mist: 0.069, cool: 0.5, gain: 1.012 })
-  near('hollow', 0.888, -0.434, 0.813, 0.573, 106, { mist: 0.044, cool: 0.6, gain: 0.939 })
-  near('breeze', -0.719, -0.314, 0.725, 0.329, 105, { mist: 0.06, gain: 1.054, opacity: 0.78 })
-  near('brush', 0.631, -0.622, 0.83, 0.576, 96, { mist: 0.11, cool: 0.62, gain: 1.03 })
-  near('scarp', -0.614, -0.593, 0.849, 0.505, 91, { mist: 0.158, cool: 0.64, gain: 0.978 })
-
-  // Foreground headlands are deliberately staggered. The nearest crest
-  // rises above the left edge at the start and clears before the right pass.
-  const flank = (id, x, y, w, h, z, pass, options = {}) =>
-    near(id, x, y, w, h, z, { pass, in: 0.221, out: 0.791, mist: 0.048, cool: 0.47, ...options })
-  flank('undertow', -0.601, -0.092, 0.921, 0.887, 31.9, 0.346, { gain: 1.092 })
-  flank('wakes', -0.474, -0.158, 0.521, 0.122, 31.1, 0.346, { opacity: 0.73, angle: 0.07, gain: 1.11 })
-  flank('breeze', -0.557, -0.189, 0.748, 0.238, 31.4, 0.346, { opacity: 0.89, gain: 1.04 })
-  flank('opal', -0.478, -0.381, 0.51, 0.258, 34.1, 0.346, { gain: 0.96 })
-  flank('prism', 0.598, -0.081, 0.847, 0.791, 30.3, 0.824, { gain: 1.073, cool: 0.41 })
-  flank('wakelet', 0.389, -0.184, 0.398, 0.172, 31.9, 0.824, { opacity: 0.76, gain: 1.06 })
-  flank('hollow', 0.681, -0.392, 0.74, 0.425, 33.1, 0.824, { opacity: 0.95, gain: 1.13 })
-  flank('plume', 0.542, -0.244, 0.715, 0.127, 29.8, 0.824, { opacity: 0.52, gain: 1.13 })
-  flank('roc', -0.402, -0.412, 0.74, 0.502, 33, 0.712, { gain: 1.068 })
-  flank('lagoon', 0.473, -0.373, 0.74, 0.481, 33, 0.238, { gain: 1.019 })
-  flank('spray', -0.251, -0.369, 0.318, 0.169, 32, 0.712, { opacity: 0.91 })
-  flank('drift', 0.276, -0.325, 0.302, 0.123, 32.8, 0.238, { opacity: 0.82 })
-
-  flank('wavelet', -0.31, -0.353, 0.298, 0.153, 32.1, 0.346, { angle: 0.069, opacity: 0.83, gain: 1.231 })
-  flank('ravel', 0.236, -0.265, 0.347, 0.191, 32, 0.824, { opacity: 0.959, gain: 1.16 })
-  flank('ember', 0.341, -0.259, 0.41, 0.338, 29.4, 0.824, { opacity: 0.93, gain: 1.13 })
-  flank('brush', -0.397, -0.445, 0.67, 0.453, 37, 0.19, { gain: 1.147 })
-  flank('opal', 0.478, -0.272, 0.696, 0.326, 37, 0.484, { opacity: 0.91, gain: 1.031 })
-  flank('slate', -0.47, -0.231, 0.726, 0.515, 32.7, 0.609, { gain: 1.084, cool: 0.49 })
-  flank('rushing', 0.585, -0.366, 0.85, 0.646, 31, 0.072, { gain: 1.097, cool: 0.42 })
-  flank('drift', 0.322, -0.243, 0.307, 0.111, 30.5, 0.072, { gain: 1.191, mist: 0.093, angle: 0.231 })
-  flank('ravel', -0.34, -0.224, 0.314, 0.107, 31.1, 0.609, { gain: 1.14, angle: -0.13 })
-  // Travelling banks. Each group of fragments shares one station along
-  // the track so the relative positions of its parts do not drift apart.
-  for (let i = 0; i < 12; i++) {
-    const pass = (i / 12 + 0.067) % 1,
-      side = i % 2 ? 1 : -1
-    const z = between(46, 76),
-      x = between(0.472, 0.83) * side,
-      y = between(-0.526, -0.283)
-    const size = between(0.342, 0.655)
-    near(
-      choose(['rushing', 'opal', 'lagoon', 'roc', 'massif', 'lobe', 'larch']),
-      x,
-      y,
-      size,
-      size * between(0.477, 0.789),
-      z,
-      {
-        pass,
-        opacity: 0.954,
-        gain: between(0.94, 1.021),
-        cool: 0.52,
-        mist: 0.069,
-      },
-    )
-    near(
-      choose(['silk', 'plume', 'drift', 'spray']),
-      x + between(-0.148, 0.09),
-      y + 0.1,
-      size * 1.032,
-      size * 0.216,
-      z - 0.315,
-      {
-        pass,
-        opacity: 0.61,
-        mist: 0.14,
-        cool: 0.49,
-        angle: -side * 0.075,
-      },
-    )
-  }
-  for (let i = 0; i < 22; i++) {
-    const side = i % 2 ? 1 : -1,
-      x = side * between(0.085, 0.827),
-      y = -between(0.196, 0.469)
-    const w = between(0.114, 0.333)
-    near(
-      choose(['silk', 'spray', 'plume', 'brume', 'wakes']),
+  // Several independent lines of vapor, receding towards the horizon.
+  // Keep them near the deck, at slightly different heights and inclinations.
+  for (let i = 0; i < 36; i++) {
+    const s = ((i + 0.47) * TRACK) / 36
+    const lane = i % 4
+    const drift = Math.sin((2 * Math.PI * s) / TRACK + 0.5)
+    const x = [-13, -4.2, 6.1, 15.5][lane] + drift * 4 + between(-2.4, 2.4)
+    const y = between(-15.5, -10.5)
+    const w = between(3, 10.7)
+    lower(
+      choose(['drift', 'mistral', 'wavelet', 'spray', 'tassel', 'ravel']),
+      s,
       x,
       y,
       w,
-      w * between(0.186, 0.387),
-      between(41, 68),
-      {
-        pass: i / 22,
-        opacity: between(0.33, 0.68),
-        mist: 0.164,
-        gain: 1.106,
-        angle: -x * 0.32,
-        wind: 0.009,
-      },
+      w * between(0.24, 0.49),
+      { tilt: between(0.29, 0.92), gain: between(1.04, 1.23), cool: 0.54 },
+    )
+    for (let m = 0; m < 2; m++) {
+      const rw = between(1.8, 4.1)
+      lower(
+        choose(['spray', 'ravel', 'silk', 'drift']),
+        s + between(-2.1, 3.1),
+        x + between(-2, 2),
+        y + between(-0.73, 0.74),
+        rw,
+        rw * between(0.31, 0.51),
+        { tilt: between(0.51, 1.08), gain: between(1.14, 1.3), mist: 0.1 },
+      )
+    }
+  }
+
+  // Raise whole banks on both sides of the lane. The bases, peaks and
+  // ragged edges sit at different depths and occlude each other.
+  const ridges = [
+    [42, -29, 1, 39, 36, 'undertow', 'slate', 'wakes', 1.092],
+    [87, -34, -4, 38, 31, 'lobe', 'headland', 'breeze', 1.068],
+    [19, 31, -5.6, 42, 32, 'lagoon', 'rushing', 'shards', 1.083],
+    [66, 36, -5.3, 37, 31, 'prism', 'hollow', 'ravel', 1.063],
+  ]
+  for (const [s, x, y, w, h, id, base, rag, gain] of ridges) {
+    const side = Math.sign(x)
+    bank(id, s, x, y, w, h, { gain, cool: 0.47, mist: 0.047 })
+    bank(base, s - 3.5, x - side * 2, y - h * 0.264, w * 0.81, h * 0.628, {
+      gain: 1.053,
+      cool: 0.48,
+      mist: 0.06,
+    })
+    bank(rag, s - 5.55, x - side * 6, y - h * 0.127, w * 0.89, h * 0.146, {
+      gain: 1.117,
+      angle: -side * 0.087,
+      opacity: 0.86,
+    })
+    bank('wakelet', s - 6.8, x - side * 5, y - h * 0.272, w * 0.638, h * 0.147, {
+      gain: 1.094,
+      opacity: 0.74,
+    })
+    bank('spray', s + 3.2, x - side * 6, y + h * 0.153, w * 0.514, h * 0.186, { opacity: 0.8, gain: 1.11 })
+  }
+  // Secondary forms sit between the towers and the cloud floor.
+  for (const [s, x, y, w, h, id, gain] of [
+    [21, -23, -11, 32, 17, 'brush', 1.09],
+    [67, -26, -13, 33, 18, 'roc', 1.05],
+    [40, 20, -11, 22, 16, 'ember', 1.06],
+    [85, 24, -8, 29, 18, 'rushing', 1.014],
+    [61, -51, 2, 43, 35, 'scarp', 1.035],
+    [7, 51, 4, 53, 41, 'aloft', 1.032],
+    [50, 38, -8, 35, 24, 'lagoon', 1.038],
+    [9, -34, 4, 39, 30, 'larch', 1.024],
+  ]) {
+    bank(id, s, x, y, w, h, { gain, mist: 0.052, cool: 0.51 })
+    bank(
+      choose(['wakes', 'breeze', 'brume', 'ravel']),
+      s - 2,
+      x - Math.sign(x) * 3,
+      y - h * 0.115,
+      w * 0.816,
+      h * 0.217,
+      { gain: 1.13, opacity: 0.75 },
     )
   }
+  // Low banks slide beneath the camera at the foot of the towers.
+  for (let i = 0; i < 16; i++) {
+    const side = i % 2 ? 1 : -1
+    const s = (TRACK * i) / 16 + between(-1.1, 1.1)
+    const x = side * between(12.9, 26.1),
+      y = between(-15.2, -11.35)
+    const w = between(12.36, 21)
+    bank(
+      choose(['breeze', 'lobe', 'opal', 'brush', 'hollow', 'slate', 'roc', 'lagoon']),
+      s,
+      x,
+      y,
+      w,
+      w * between(0.45, 0.7),
+      { gain: between(1.001, 1.131), cool: 0.55, mist: 0.058 },
+    )
+    bank(choose(['wakes', 'silk', 'plume', 'ravel']), s - 1.3, x - side * 3, y + 3.4, w * 0.823, w * 0.187, {
+      gain: 1.126,
+      cool: 0.3,
+      mist: 0.096,
+      opacity: 0.7,
+    })
+  }
+  for (let i = 0; i < 22; i++) {
+    const side = i % 2 ? 1 : -1
+    const s = (TRACK * (i + 0.5)) / 22 + between(-1.9, 1.9)
+    const x = side * between(8, 19),
+      y = between(-8.5, -5.6)
+    const w = between(4.37, 8.8)
+    bank(
+      choose(['brume', 'spray', 'silk', 'wavelet', 'ravel', 'tassel']),
+      s,
+      x,
+      y,
+      w,
+      w * between(0.14, 0.4),
+      { gain: 1.13, mist: 0.096, opacity: 0.81, wind: 0.031, angle: -side * 0.12 },
+    )
+  }
+  bank('ember', 7.2, -23.23, -0.96, 16.73, 11.47, { gain: 1.068, mist: 0.104, cool: 0.6 })
+  bank('spray', 6, -26.56, 1.35, 14.8, 5.41, { gain: 1.063, mist: 0.083, opacity: 0.79 })
+  // Thin cirrus crosses the upper edge of the frame.
+  // A thin cloud can go over the traveller while the heavier bodies pass below.
+  bank('span', 51, 3.7, 13.3, 48, 5.45, {
+    tilt: -0.64,
+    opacity: 0.25,
+    angle: 0.105,
+    wind: 0.26,
+    mist: 0.04,
+    gain: 1.16,
+  })
+  bank('brume', 52, -9.14, 13.1, 27.8, 7.36, {
+    tilt: -0.53,
+    opacity: 0.21,
+    angle: 0.07,
+    wind: 0.35,
+    gain: 1.03,
+  })
+  bank('plume', 0.2, 9, 15.6, 45.2, 6.96, {
+    tilt: -0.58,
+    opacity: 0.205,
+    angle: 0.105,
+    wind: 0.25,
+    gain: 1.13,
+  })
+  bank('wakes', 3.1, 7.8, 15.4, 24.75, 4.36, {
+    tilt: -0.64,
+    opacity: 0.215,
+    angle: 0.111,
+    wind: 0.24,
+    gain: 1.115,
+  })
+  bank('ember', 56.1, 7.13, -9.38, 15.59, 9.44, { mist: 0.064, gain: 1.11, cool: 0.52 })
+  bank('ravel', 57, 3.76, -7.33, 9.27, 4.56, { mist: 0.108, gain: 1.13 })
+  bank('breeze', 54.5, 6.6, -9.4, 14.14, 4.83, { mist: 0.084, gain: 1.058, angle: 0.084, tilt: 0.37 })
+  bank('drift', 51.8, 0.91, -7.8, 6.6, 2.9, { mist: 0.103, gain: 1.119, angle: 0.061, tilt: 0.19 })
+  bank('opal', 1.3, -10.6, -8.33, 18.9, 9.5, { mist: 0.05, gain: 1.071, cool: 0.37 })
+  bank('brush', 0.3, -13.13, -10.91, 19.8, 14.6, { mist: 0.082, gain: 1.127, cool: 0.52 })
+  bank('spray', 95.6, -6.8, -8.31, 7.24, 4.58, { mist: 0.115, gain: 1.109 })
+  bank('wakes', 94.2, -7.8, -8.2, 16.22, 4.67, { mist: 0.081, gain: 1.14, angle: -0.106, tilt: 0.47 })
 }

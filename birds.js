@@ -62,7 +62,7 @@ export function flock(scene) {
       flights.push({ ...bird, start, direction, i, size, y })
     }
   }
-  return (t, fade, eyeZ) => {
+  return (t, fade, eye) => {
     for (const { start, direction, i, size, y, group, material, wings } of flights) {
       const u = (t - start + 1 - i * 0.0065) % 1
       group.visible = u >= 0 && u < 0.436 && fade > 0
@@ -71,7 +71,7 @@ export function flock(scene) {
       const wave = TAU * (v + 0.128 * i)
       const x = direction * (v - 0.5) * 2.53 + 0.028 * Math.sin(i * 17)
       const alt = y + 0.027 * Math.cos(wave * 0.925) + 0.043 * Math.sin(i * 4.21 + v) + 0.057 * v
-      group.position.set(15 * x, 15 * alt, eyeZ - 15)
+      group.position.set(eye.x + 15 * x, eye.y + 15 * alt, eye.z - 15)
       group.rotation.set(
         -0.38 + 0.225 * Math.sin(wave * 0.72),
         -direction * 0.845 + 0.37 * Math.sin(wave * 0.83),

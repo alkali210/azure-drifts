@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id)
 const canvas = $('world'),
   hud = $('hud')
 const scene = new T.Scene(),
-  camera = new T.PerspectiveCamera((2 * Math.atan(0.5) * 180) / Math.PI, 1, 0.2, 2300)
+  camera = new T.PerspectiveCamera((2 * Math.atan(0.5) * 180) / Math.PI, 1, 0.2, 131072)
 const context = canvas.getContext('webgl2', {
   alpha: false,
   antialias: true,
@@ -36,7 +36,7 @@ const layers = [
   ['远方云墙', '向地平线压缩的层云渐渐失去对比，和远处的雾气融为一体。'],
   ['积云与云峰', '高耸的云冠迎着光，深蓝的云底在下方连成阴影。'],
   ['云谷与浮岛', '低处的云片沿着谷底铺开，三座浮岛映衬出云海的尺度。'],
-  ['近景云岸', '云岸沿航线分布。向前航行时，近处的云比远景移动得更快。'],
+  ['近景云岸', '拖动下方时间轴，观察近云如何从两侧掠过，露出远处的云峰。'],
   ['阳光与飞鸟', '光雾穿过高空的薄云，飞鸟从岛屿前方滑翔而过。'],
 ]
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
@@ -49,6 +49,8 @@ let hidden = false,
   step = layers.length - 1,
   stage = step,
   solo = ''
+let previewing = false
+const running = () => (inspecting ? previewing : playing)
 let idle = performance.now(),
   last = idle
 const pad = (n) => String(n).padStart(2, '0')
@@ -56,11 +58,11 @@ function wake() {
   idle = performance.now()
 }
 function playback() {
-  $('play').setAttribute('aria-label', playing ? '暂停' : '播放')
-  $('symbol').setAttribute('d', playing ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M6 3v18l15-9z')
+  $('play').setAttribute('aria-label', running() ? '暂停' : '播放')
+  $('symbol').setAttribute('d', running() ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M6 3v18l15-9z')
   $('motion').setAttribute('aria-pressed', String(!cruise))
-  $('motion').title = cruise ? '固定机位 (M)' : '继续沿直线前进 (M)'
-  $('motion').querySelector('span').textContent = cruise ? '直线航行' : '固定机位'
+  $('motion').title = cruise ? '固定机位 (M)' : '继续沿航线前进 (M)'
+  $('motion').querySelector('span').textContent = cruise ? '沿线航行' : '固定机位'
 }
 function focus(id) {
   solo = solo === id ? '' : id
@@ -72,7 +74,7 @@ function focus(id) {
     $('cutout').src = src(solo)
     $('cutout').alt = solo
     const count = cards.filter((c) => c.id === solo && c.layer <= step).length
-    $('source').textContent = solo + '　·　' + count + ' 处使用　×'
+    $('source').textContent = solo + '　·　每程 ' + count + ' 处　×'
     $('gallery').querySelector('[aria-pressed="true"]').scrollIntoView({ block: 'nearest' })
   } else {
     $('source').textContent = '点选缩略图，查看画稿和分布'
@@ -91,9 +93,9 @@ function showLayer(i) {
     b.classList.toggle('current', j === step)
     b.setAttribute('aria-current', String(j === step))
   })
-  const visible = cards.filter((c) => c.layer <= step && !c.island)
-  const ids = [...new Set(visible.map((c) => c.id))]
-  $('stats').textContent = ids.length + ' 种云素材　·　' + visible.length + ' 张云片'
+  const placed = cards.filter((c) => c.layer <= step && !c.island)
+  const ids = [...new Set(placed.map((c) => c.id))]
+  $('stats').textContent = ids.length + ' 种云素材　·　' + placed.length + ' 张云片'
   $('gallery').replaceChildren(
     ...ids.map((id) => {
       const img = new Image()
@@ -126,10 +128,11 @@ function inspect() {
   hidden = false
   $('guide').hidden = true
   $('inspect').hidden = !inspecting
-  $('transport').style.visibility = inspecting ? 'hidden' : ''
-  $('motion').hidden = inspecting
+  previewing = false
+  playback()
+  if (document.activeElement === $('seek')) document.activeElement.blur()
   $('layers').setAttribute('aria-pressed', String(inspecting))
-  $('layers').querySelector('span').textContent = inspecting ? '返回播放' : '云层拆解'
+  $('layers').querySelector('span').textContent = inspecting ? '返回航行' : '云层拆解'
   showLayer(inspecting ? 0 : layers.length - 1)
 }
 $('prev').onclick = () => showLayer(step - 1)
@@ -138,7 +141,8 @@ $('layers').onclick = inspect
 $('bounds').onchange = () => (redraw = true)
 $('study').onclick = $('source').onclick = () => focus('')
 $('play').onclick = () => {
-  playing = !playing
+  if (inspecting) previewing = !previewing
+  else playing = !playing
   playback()
 }
 $('motion').onclick = () => {
@@ -147,7 +151,7 @@ $('motion').onclick = () => {
 }
 reduced.onchange = () => {
   if (reduced.matches) {
-    cruise = playing = false
+    previewing = cruise = playing = false
     playback()
   }
 }
@@ -181,7 +185,7 @@ window.addEventListener('keydown', (e) => {
       hidden = !hidden
       break
     case 'KeyM':
-      if (!inspecting) $('motion').click()
+      $('motion').click()
       break
     case 'KeyF':
       $('fullscreen').click()
@@ -196,8 +200,8 @@ window.addEventListener('keydown', (e) => {
       else hidden = false
       break
     case 'Space':
-      if (!inspecting) $('play').click()
-      else return
+      if (e.target === $('bounds')) return
+      $('play').click()
       break
     case 'KeyR':
       if (inspecting) inspect()
@@ -205,11 +209,11 @@ window.addEventListener('keydown', (e) => {
       redraw = true
       break
     case 'ArrowLeft':
-      if (inspecting) showLayer(step - 1)
+      if (inspecting && e.target !== $('seek')) showLayer(step - 1)
       else return
       break
     case 'ArrowRight':
-      if (inspecting) showLayer(step + 1)
+      if (inspecting && e.target !== $('seek')) showLayer(step + 1)
       else return
       break
     default:
@@ -221,7 +225,7 @@ function frame(now) {
   const dt = Math.max(0, Math.min(0.1, (now - last) / 1000))
   last = now
   const seeking = $('seek').matches(':active')
-  if (!inspecting && playing && !seeking && stage === step) {
+  if (running() && !seeking && stage === step) {
     time = (time + dt) % 60
     if (cruise) journey = (journey + dt) % 60
     redraw = true

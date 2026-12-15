@@ -1,10 +1,9 @@
 import * as T from 'three'
-import { compose } from './scenery.js'
+import { compose, TRACK } from './scenery.js'
 import { flock } from './birds.js'
 
 const TAU = 2 * Math.PI
 const HORIZON = -0.052
-const TRACK = 18
 const smooth = T.MathUtils.smoothstep
 export const src = (name) => window.azureArt?.[name] ?? './art/' + name + '.webp'
 
@@ -12,29 +11,64 @@ export const src = (name) => window.azureArt?.[name] ?? './art/' + name + '.webp
 // pigments intact through filtering by premultiplying before mip generation.
 const planeVS = `
 varying vec2 st;
-varying vec2 screen;
+varying vec3 world;
 uniform float horizon;
+uniform sampler2D tex;
+uniform float relief;
 void main(){
   st = uv;
-  vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+  vec3 p = position;
+  // Give each large foreground painting a shallow relief. Only a blurred
+  // low-frequency silhouette contributes to geometry; it never changes.
+  if(relief>0.){
+    vec4 volume=textureLod(tex,uv,6.);
+    float mass=.68*volume.a+.32*volume.g;
+    float bell=max(0.,1.-2.8*dot(p.xy,p.xy));
+    p.z+=relief*mass*bell;
+  }
+  vec4 clip = projectionMatrix * modelViewMatrix * vec4(p, 1.);
   clip.y += 2. * horizon * clip.w;
   gl_Position = clip;
-  screen = clip.xy / clip.w * .5;
+  world=(modelMatrix*vec4(p,1.)).xyz;
 }`
 const paintFS = `
 varying vec2 st;
-varying vec2 screen;
+varying vec3 world;
+uniform float ground,trackLength;
+uniform sampler2D undercoat;
 uniform sampler2D tex;
 uniform vec4 weather; // aerial perspective, exposure, cool shadows, base fog
 uniform vec3 motion; // local phase, flow, UV displacement
 uniform float phase, amount, guides, detail, rock, focus;
 
+// Each painting was made in perspective. Bring the converging edges back
+// to nearly parallel strips on the deck before projecting them anew. The
+// overlap is fixed in the world, independent of the time or camera speed.
+vec4 deckSample(float u,float v,vec2 gx,vec2 gy) {
+  float row=.542+.719*v;
+  float x=.514+u*(row+.035);
+  vec4 furrow=textureGrad(tex,vec2(x,1.-row),gx,gy);
+  vec4 rift=textureGrad(undercoat,vec2(.518+u*.529,.317-v*.551),gx,gy);
+  return mix(furrow,rift,.562);
+}
+vec4 bedInk(vec3 world){
+  vec2 p = vec2(world.x,-world.z);
+  float bend=2.4*sin(p.y*6.2831853/trackLength+.76)+.6*cos(p.y*12.566371/trackLength+.32);
+  float u=(p.x-bend)/48.;
+  float v=p.y/trackLength;
+  vec2 g=vec2(u*.55,v*.654);
+  vec2 gx=dFdx(g),gy=dFdy(g);
+  float q=fract(v+.188);
+  vec4 a=deckSample(u,q,gx,gy);
+  vec4 b=deckSample(u,q-1.,gx,gy);
+  return mix(a,b,smoothstep(.364,.636,q));
+}
 void main(){
   vec2 uv = st;
   float t = phase + motion.x;
   vec2 dist = min(uv,1.-uv);
   float inner = smoothstep(.0,.1,min(dist.x,dist.y));
-  if(rock<.5){
+  if(rock<.5 && ground<.5){
     // Very slow wind shear along the painted wisps. The broad shape stays
     // rigid, and both harmonics meet at the loop boundary.
     vec2 grad = vec2(
@@ -44,7 +78,7 @@ void main(){
     uv += motion.z*inner*(grad+.15*sin(uv.yx*52.+2.*t));
     uv.x += motion.y*(uv.y-.42)*cos(t)*inner;
   }
-  vec4 ink = texture2D(tex,uv,-.29-.34*rock);
+  vec4 ink = ground>.5 ? bedInk(world) : texture2D(tex,uv,-.29-.34*rock);
   vec3 pigment = ink.rgb / max(ink.a,.0005);
   float l = dot(pigment, vec3(.245,.675,.08));
   float light = smoothstep(.44,.96,l);
@@ -76,6 +110,16 @@ void main(){
   float border=min(dist.x,dist.y);
   float line = guides*(1.-smoothstep(.45,1.6,border/max(fwidth(border),.0001)));
   float a = ink.a * smoothstep(0.,.009,border);
+  if(ground>.5){
+    float depth=cameraPosition.z-world.z;
+    float air=smoothstep(46.,155.,depth);
+    color=mix(color,vec3(.57,.754,.914),.72*air);
+    a*=1.-smoothstep(97.,162.,depth);
+    // World-space span markers make the perspective of the floor legible.
+    vec2 ticks = fract(vec2(world.x/12.,world.z/12.));
+    vec2 grid = min(ticks,1.-ticks)/max(fwidth(vec2(world.xz/12.)),vec2(.0001));
+    line=guides*(1.-smoothstep(.3,1.03,min(grid.x,grid.y)))*(1.-air);
+  }
   color = mix(color,vec3(1.,.828,.39),line);
   color += vec3(.12,.081,.02)*focus*ink.a;
   gl_FragColor = vec4(color,max(a,line)*amount);
@@ -167,87 +211,122 @@ export async function makeSky(scene, camera) {
   const p = plane.attributes.position
   for (let i = 0; i < p.count; i++) p.setZ(i, -0.082 * p.getX(i) ** 2)
 
+  // Two consecutive stretches cover the foreground and the vanishing
+  // point. Artists place each formation only once in the track.
+  const rounded = new T.PlaneGeometry(1, 1, 32, 24)
+  const instances = []
   for (const c of cards) {
-    const t = textures.get(c.id)
+    const tex = textures.get(c.id)
     const {
-      layer,
       x,
       y,
       width,
+      height,
       depth,
-      seed,
       angle = 0,
-      height = (width * t.image.height) / t.image.width,
-      mist = 0.15,
-      gain = 1,
-      cool = 0.42,
-      fog = 0,
       island = false,
+      mist = 0.065,
+      gain = 1,
+      cool = 0.44,
+      fog = 0,
       shear = 0.007,
       flow = 0.00145,
+      seed,
+      alongTrack,
+      tilt = 0,
     } = c
-    const uniforms = (c.uniforms = {
-      ...common,
-      tex: { value: t },
-      amount: { value: 1 },
-      guides: { value: 0 },
-      focus: { value: 0 },
-      rock: { value: +island },
-      weather: { value: new T.Vector4(mist, gain, cool, fog) },
-      motion: { value: new T.Vector3(seed, shear, flow) },
-    })
-    const material = new T.ShaderMaterial({
-      vertexShader: planeVS,
-      fragmentShader: paintFS,
-      uniforms,
-      transparent: true,
-      depthWrite: false,
-      depthTest: false,
-    })
-    const mesh = (c.mesh = new T.Mesh(plane, material))
-    mesh.scale.set(width * depth, height * depth, width * depth)
-    mesh.rotation.z = angle
-    mesh.position.set(x * depth, (y - HORIZON) * depth, -depth)
-    mesh.frustumCulled = false
-    c.radius = 0.54 * Math.hypot(width, height) * depth
-    scene.add(mesh)
+    const unit = alongTrack ? 1 : depth
+    for (let segment = 0; segment < (alongTrack && !c.landmark ? 2 : 1); segment++) {
+      const relief = alongTrack && !island && height > 12 ? 0.067 : 0
+      const uniforms = {
+        ...common,
+        relief: { value: relief },
+        undercoat: { value: textures.get('rift') },
+        ground: { value: +!!c.ground },
+        trackLength: { value: TRACK },
+        tex: { value: tex },
+        amount: { value: 1 },
+        guides: { value: 0 },
+        focus: { value: 0 },
+        rock: { value: +island },
+        weather: { value: new T.Vector4(mist, gain, cool, fog) },
+        motion: { value: new T.Vector3(seed, shear, flow) },
+      }
+      const material = new T.ShaderMaterial({
+        vertexShader: planeVS,
+        fragmentShader: paintFS,
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+      })
+      const mesh = new T.Mesh(c.ground ? quad : relief ? rounded : plane, material)
+      mesh.scale.set(width * unit, height * unit, width * unit)
+      mesh.rotation.set(-tilt, 0, angle, 'ZXY')
+      mesh.position.set(x * unit, alongTrack ? y : (y - HORIZON) * unit, -depth)
+      if (c.ground) {
+        mesh.rotation.set(-Math.PI / 2, 0, 0)
+        mesh.scale.set(560, 240, 1)
+      }
+      mesh.frustumCulled = false
+      scene.add(mesh)
+      instances.push({ c, unit, segment, mesh, uniforms, mist, r: 0.55 * Math.hypot(width, height) * unit })
+    }
   }
   const birds = flock(scene)
-  // Fixed bearing, fixed altitude. A carriage travels down the negative Z
-  // axis. Static scenery lives at optical infinity. The nearest banks enter
-  // from the far end of the track while still concealed in the haze.
+  // The lens follows a shallow S-curve. The orientation and field of view
+  // stay fixed. Only translation of the camera creates the travel parallax.
   function update(time, journey, stage, outline, solo) {
-    const t = time / 60
-    camera.position.z = (-journey / 60) * TRACK
+    const t = time / 60,
+      s = (journey / 60 + 0.1) % 1,
+      a = TAU * s
+    const distance = s * TRACK
+    const x = 2.7 * Math.sin(a) - 0.68 * Math.sin(2 * a),
+      y = 0.58 * Math.sin(a - 0.27)
+    camera.position.set(x, y, -distance)
     const detail = smooth(stage, 5, 6)
     common.aspect.value = camera.aspect
     common.detail.value = detail
     common.phase.value = t * TAU
-    for (const c of cards) {
-      const { mesh, layer, id, depth, uniforms, opacity = 1, pass, wind = 0, seed } = c
-      const fade = smooth(stage, layer - 1, layer)
-      let z = depth
-      let a = fade * opacity
-      if (pass !== undefined) {
-        const s = (journey / 60 + pass) % 1
-        z = depth - s * TRACK
-        a *= smooth(s, 0, c.in ?? 0.23) * (1 - smooth(s, c.out ?? 0.73, 1))
+    for (const { c, unit, mesh, uniforms, segment, mist, r } of instances) {
+      const { id, layer, alongTrack, depth, opacity = 1, wind = 0, seed } = c
+      let z = depth,
+        sort = depth
+      if (c.ground) {
+        mesh.position.set(0, -22, camera.position.z - 120)
+      } else if (alongTrack) {
+        const d = ((depth - distance + TRACK * 2) % TRACK) + segment * TRACK
+        // Use true distances on the near stretch. Beyond it, recede
+        // smoothly to the vanishing point. Unique islands get one stretch.
+        // Sort by station so the painted overlaps stay stable at the join.
+        const delta = Math.max(0, d - (c.landmark ? TRACK * 0.604 : TRACK))
+        const span = TRACK * (c.landmark ? 1 : 2)
+        z = d + (delta * delta) / Math.max(0.001, span - d)
+        sort = d
+        uniforms.weather.value.x = mist + (1 - mist) * (c.island ? 0.981 : 0.854) * smooth(z, 42, 147)
+        mesh.position.z = camera.position.z - z
+      } else {
+        mesh.position.z = camera.position.z - depth
       }
-      mesh.position.z = camera.position.z - z
-      mesh.position.x = c.x * depth + depth * wind * Math.sin(t * TAU + seed)
+      mesh.position.x = unit * (c.x + wind * Math.sin(t * TAU + seed))
       const hit = solo === id
-      mesh.renderOrder = layer * 1500 - z - (hit ? 0 : 9000)
-      const r = c.radius
+      mesh.renderOrder = (hit ? 5000 : 0) + (alongTrack ? -10 * sort : -2500 - depth)
       mesh.visible =
-        a > 0.0002 &&
-        Math.abs(mesh.position.x) < z * camera.aspect * 0.5 + r &&
-        Math.abs(mesh.position.y + HORIZON * z) < 0.5 * z + r
+        stage > layer - 1 &&
+        z > 0.21 &&
+        z < 120000 &&
+        Math.abs(mesh.position.x - x) < (z + r * 0.3) * camera.aspect * 0.5 + r &&
+        Math.abs(mesh.position.y - y + HORIZON * z) < 0.5 * z + r * 1.2
       if (!mesh.visible) continue
-      uniforms.amount.value = hit ? Math.sqrt(a) : a * (solo ? 0.104 : 1)
-      uniforms.guides.value = hit ? 1 : !solo && outline && layer === Math.ceil(stage) && !c.island ? 0.93 : 0
+      // The flight does not modulate alpha. Only the inspector changes it.
+      const strength = smooth(stage, layer - 1, layer) * opacity
+      uniforms.amount.value = hit ? Math.sqrt(strength) : strength * (solo ? 0.104 : 1)
+      const current = !solo && outline && layer === Math.ceil(stage) && !c.island
+      const guide = hit ? 1 : current ? 0.93 : 0
+      uniforms.guides.value = alongTrack ? guide * (1 - smooth(z, 96, 182)) : guide
       uniforms.focus.value = +hit
     }
-    birds(t, solo ? 0 : detail, camera.position.z)
+    birds(t, solo ? 0 : detail, camera.position)
   }
   return { cards, update }
 }
