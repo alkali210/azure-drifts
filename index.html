@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Azure Drifts · 碧空云海</title>
+    <link rel="stylesheet" href="./style.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <canvas id="world" aria-label="沿稳定航线前行的实时云海"></canvas>
+    <div id="loading">碧 空 云 海</div>
+    <div id="hud" hidden>
+      <header>
+        <div class="signature">
+          <svg viewBox="0 0 68 64" class="logo">
+            <path
+              d="M34 1Q33 15 26 16Q33 17 34 30Q35 17 42 16Q35 15 34 1M10 49Q22 33 54 30Q24 40 10 49M16 54Q30 42 47 39Q30 47 16 54"
+              fill="currentColor"
+              stroke="none"
+            />
+            <path
+              d="M5 38Q14 18 23 27Q28 20 32 32Q40 24 46 26Q51 16 64 16Q59 24 51 26M3 45Q16 33 26 33M26 56Q47 50 56 36M15 24A21 21 0 0 1 28 12M40 12Q46 14 49 19"
+            />
+          </svg>
+          <div>Azure Drifts<small>碧 空 云 海</small></div>
+        </div>
+        <button id="help" aria-label="操作指南" title="操作指南 (?)">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9.4" />
+            <path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.3 12 14M12 17v.1" />
+          </svg>
+        </button>
+      </header>
+      <aside id="guide" hidden>
+        <b>操作指南</b>
+        <p>直线航行 / 固定机位 <kbd>M</kbd></p>
+        <p>播放 / 暂停 <kbd>Space</kbd></p>
+        <p>重新开始 <kbd>R</kbd></p>
+        <p>切换全屏 <kbd>F</kbd></p>
+        <p>隐藏 / 显示界面 <kbd>H</kbd></p>
+        <p>云层拆解 <kbd>D</kbd></p>
+        <p>逐层切换 <kbd>←　→</kbd></p>
+        <p>收起预览 / 退出拆解 <kbd>Esc</kbd></p>
+      </aside>
+      <section id="inspect" hidden>
+        <small>云 层 拆 解</small>
+        <h2><span id="number"></span><span id="layer"></span></h2>
+        <p id="desc"></p>
+        <button id="study" hidden title="收起素材预览 (Esc)" aria-label="收起素材预览">
+          <img id="cutout" alt="" />
+        </button>
+        <div id="gallery" aria-label="已加入的云素材"></div>
+        <button id="source" hidden></button>
+        <div id="stats"></div>
+        <nav aria-label="拆解步骤">
+          <button id="prev" aria-label="上一层">←</button>
+          <div id="dots"></div>
+          <button id="next" aria-label="下一层">→</button>
+        </nav>
+        <label id="edges"><input id="bounds" type="checkbox" />显示当前层云片边界</label>
+      </section>
+      <footer>
+        <div id="transport">
+          <button id="play" title="暂停 / 播放 (Space)" aria-label="暂停">
+            <svg viewBox="0 0 24 24">
+              <path id="symbol" fill="currentColor" stroke="none" d="M6 4h4v16H6zM14 4h4v16h-4z" />
+            </svg>
+          </button>
+          <div id="clock">00:00</div>
+          <div id="rail">
+            <div id="progress"></div>
+            <i></i><i></i><i></i>
+            <input type="range" min="0" max="59.99" step=".01" value="0" id="seek" aria-label="航行进度" />
+          </div>
+          <div>01:00</div>
+        </div>
+        <button id="motion" aria-label="固定机位 (M)" aria-pressed="false" title="固定机位 (M)">
+          <svg viewBox="0 0 24 24">
+            <path class="advance" d="m4 19 8-15 8 15-8-4zM12 15V9" />
+            <path class="hold" d="M3 8H1v8h2m18-8h2v8h-2M12 2v3m0 14v3M5 12h14M12 8v8" /></svg
+          ><span>直线航行</span>
+        </button>
+        <button id="layers" aria-pressed="false" title="切换云层拆解 (D)">
+          <svg viewBox="0 0 24 24"><path d="M2 8 12 3 22 8 12 13Z M2 12l10 5 10-5 M2 16l10 5 10-5" /></svg>
+          <span>云层拆解</span><kbd>D</kbd>
+        </button>
+        <button id="fullscreen" title="全屏 (F)" aria-label="切换全屏">
+          <svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" /></svg>
+        </button>
+      </footer>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
