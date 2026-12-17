@@ -71,7 +71,7 @@ export function flock(scene) {
       const wave = TAU * (v + 0.128 * i)
       const x = direction * (v - 0.5) * 2.53 + 0.028 * Math.sin(i * 17)
       const alt = y + 0.027 * Math.cos(wave * 0.925) + 0.043 * Math.sin(i * 4.21 + v) + 0.057 * v
-      group.position.set(eye.x + 15 * x, eye.y + 15 * alt, eye.z - 15)
+      group.position.set(eye.x + 15 * x, eye.y + 15 * (alt + 0.052), eye.z - 15)
       group.rotation.set(
         -0.38 + 0.225 * Math.sin(wave * 0.72),
         -direction * 0.845 + 0.37 * Math.sin(wave * 0.83),

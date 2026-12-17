@@ -25,23 +25,44 @@
           </svg>
           <div>Azure Drifts<small>碧 空 云 海</small></div>
         </div>
-        <button id="help" aria-label="操作指南" title="操作指南 (?)">
-          <svg viewBox="0 0 24 24">
-            <circle cx="12" cy="12" r="9.4" />
-            <path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.3 12 14M12 17v.1" />
-          </svg>
-        </button>
+        <div id="legend" hidden aria-label="按颜色筛选边界"></div>
+        <div id="arrange" hidden>
+          <label for="spread"
+            >展开云片
+            <input type="range" id="spread" min="0" max="100" value="0" />
+            <output for="spread" id="spreadValue">0%</output>
+          </label>
+          <div id="key" hidden aria-label="结构线图例"></div>
+        </div>
+        <div class="tools">
+          <button id="spaceView" aria-label="空间查看 (V)" title="空间查看 (V)" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7 4.8l9.3 5.1" />
+            </svg>
+            <span>空间查看</span><kbd>V</kbd>
+          </button>
+          <button id="help" aria-label="操作指南" title="操作指南 (?)">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9.4" />
+              <path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.3 12 14M12 17v.1" />
+            </svg>
+          </button>
+        </div>
       </header>
       <aside id="guide" hidden>
         <b>操作指南</b>
         <p>沿线航行 / 固定机位 <kbd>M</kbd></p>
+        <p>小幅环顾，松手回正 <kbd>右键拖动</kbd></p>
         <p>播放 / 暂停 <kbd>Space</kbd></p>
         <p>重新开始 <kbd>R</kbd></p>
         <p>切换全屏 <kbd>F</kbd></p>
         <p>隐藏 / 显示界面 <kbd>H</kbd></p>
+        <p>显示分层彩框 <kbd>B</kbd></p>
+        <p>空间查看 <kbd>V</kbd></p>
+        <p>拖动旋转模型，滚轮缩放</p>
         <p>云层拆解 <kbd>D</kbd></p>
         <p>逐层切换 <kbd>←　→</kbd></p>
-        <p>收起预览 / 退出拆解 <kbd>Esc</kbd></p>
+        <p>收起预览 / 返回场景 <kbd>Esc</kbd></p>
       </aside>
       <section id="inspect" hidden>
         <small>云 层 拆 解</small>
@@ -61,6 +82,10 @@
         <label id="edges"><input id="bounds" type="checkbox" />显示当前层云片边界</label>
       </section>
       <footer>
+        <div id="shelf" hidden>
+          <div id="objects" aria-label="查看模型"></div>
+          <small>拖动旋转　滚轮缩放　← → 切换　R 复位</small>
+        </div>
         <div id="transport">
           <button id="play" title="暂停 / 播放 (Space)" aria-label="暂停">
             <svg viewBox="0 0 24 24">
@@ -81,12 +106,19 @@
             <path class="hold" d="M3 8H1v8h2m18-8h2v8h-2M12 2v3m0 14v3M5 12h14M12 8v8" /></svg
           ><span>沿线航行</span>
         </button>
+        <button id="frames" aria-pressed="false" title="显示分层彩框 (B)">
+          <svg viewBox="0 0 24 24">
+            <path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" />
+            <path d="M7 7h10v10H7z" stroke-dasharray="4 2" />
+          </svg>
+          <span>分层彩框</span><kbd>B</kbd>
+        </button>
         <button id="layers" aria-pressed="false" title="切换云层拆解 (D)">
           <svg viewBox="0 0 24 24"><path d="M2 8 12 3 22 8 12 13Z M2 12l10 5 10-5 M2 16l10 5 10-5" /></svg>
           <span>云层拆解</span><kbd>D</kbd>
         </button>
         <button id="fullscreen" title="全屏 (F)" aria-label="切换全屏">
-          <svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" /></svg>
+          <svg viewBox="0 0 24 24"><path d="M4 10V4h6m10 6V4h-6M4 14v6h6m10-6v6h-6" /></svg>
         </button>
       </footer>
     </div>
