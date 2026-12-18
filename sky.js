@@ -5,6 +5,7 @@ import { buildForm, HORIZON } from './forms.js'
 import { surfaceVS, paintFS, depthFS, quadVS, skyFS, glowFS, mistFS } from './light.js'
 
 const TAU = 2 * Math.PI
+const SIGHT = 140 // Upper bound of the atmospheric range, in world units.
 const smooth = T.MathUtils.smoothstep
 export const src = (name) => window.azureArt?.[name] ?? './art/' + name + '.webp'
 export const colors = ['#ffffff', '#59efff', '#d290ff', '#ff9d35', '#3ff3a6', '#ff5e78', '#ffec52']
@@ -78,7 +79,7 @@ export async function makeSky(scene, camera, renderer) {
   const casters = cards
     .filter((c) => c.core || c.island)
     .map((c) => new T.Vector4(c.x, c.y, -c.depth, c.width * (c.core ? 0.51 : 0.261)))
-  const defs = { CASTERS: casters.length }
+  const defs = { CASTERS: casters.length, SIGHT }
   const depthScene = new T.Scene()
   const target = new T.WebGLRenderTarget(1, 1, {
     minFilter: T.NearestFilter,
@@ -135,6 +136,22 @@ export async function makeSky(scene, camera, renderer) {
   }
   const sky = overlay(skyFS, -10000, T.NoBlending)
   sky.material.uniforms = { ...common, stack: { value: stack?.texture ?? null } }
+  // The horizon is painted first. A long view through mist should tend
+  // to the light in its own direction, even in front of the darker sea.
+  const distant = new T.Scene()
+  distant.add(sky.clone())
+  const horizonMap = new T.WebGLRenderTarget(1, 1, { depthBuffer: false })
+  const background = overlay(
+    `
+    uniform sampler2D vista;
+    uniform vec2 resolution;
+    void main(){
+      gl_FragColor=texture2D(vista,gl_FragCoord.xy/resolution);
+    }`,
+    -10000,
+    T.NoBlending,
+  )
+  background.material.uniforms = { resolution: common.resolution, vista: { value: horizonMap.texture } }
   const composite = new T.Scene()
   composite.add(sky.clone())
   const veil = overlay(mistFS, 9900, T.NormalBlending)
@@ -163,6 +180,7 @@ export async function makeSky(scene, camera, renderer) {
       const uniforms = {
         ...common,
         kind: { value: kind },
+        vista: { value: alongTrack ? horizonMap.texture : null },
         tex: { value: tex },
         anchor: { value: -c.depth },
         undercoat: { value: textures.get('rift') },
@@ -206,7 +224,8 @@ export async function makeSky(scene, camera, renderer) {
       mesh.scale.copy(scale)
       mesh.rotation.copy(rotation)
       mesh.frustumCulled = false
-      scene.add(mesh)
+      if (alongTrack) scene.add(mesh)
+      else distant.add(mesh)
       let cage
       if (island) {
         geometry.computeBoundingBox()
@@ -248,32 +267,33 @@ export async function makeSky(scene, camera, renderer) {
       target.setSize(resolution.x, resolution.y)
     renderer.setRenderTarget(target)
     renderer.render(depthScene, camera)
+    background.visible = !common.studio.value
+    sky.visible = !background.visible && !common.weighted.value
+    if (background.visible) {
+      if (horizonMap.width !== resolution.x || horizonMap.height !== resolution.y)
+        horizonMap.setSize(resolution.x, resolution.y)
+      renderer.setRenderTarget(horizonMap)
+      renderer.render(distant, camera)
+    }
     if (common.weighted.value) {
       if (stack.width !== resolution.x || stack.height !== resolution.y)
         stack.setSize(resolution.x, resolution.y)
-      sky.visible = false
       renderer.setRenderTarget(stack)
       renderer.setClearColor(0, 0)
       renderer.render(scene, camera)
       renderer.setRenderTarget(null)
       renderer.render(composite, camera)
-      sky.visible = true
     } else {
       renderer.setRenderTarget(null)
       renderer.render(scene, camera)
     }
   }
 
-  // Tracks continue behind the eye far enough for a complete curved shell
-  // to pass. Only the next stretch recedes toward the vanishing point.
+  // Adjacent stretches occupy real positions along the route. Never scale,
+  // accelerate or respawn a piece in the visible part of the corridor.
   function station(c, traveled, segment) {
     const tail = 29
-    const d = ((c.depth - traveled + TRACK * 2 + tail) % TRACK) - tail + segment * TRACK
-    // The whole scene shares this monotone projection. Giving the islands
-    // a different horizon would let an island overtake its covering cloud.
-    if (d >= TRACK) return Infinity
-    const excess = Math.max(0, d - 60)
-    return d + (excess * excess) / (TRACK - d)
+    return ((c.depth - traveled + TRACK * 2 + tail) % TRACK) - tail + segment * TRACK
   }
   const targetPoint = new T.Vector3()
   const viewPoint = new T.Vector3()
@@ -327,7 +347,7 @@ export async function makeSky(scene, camera, renderer) {
         if (solid) solid.visible = false
         continue
       }
-      const visible = stage > layer - 1 && (!c.alongTrack || z < 660)
+      const visible = stage > layer - 1
       mesh.visible = visible
       if (solid) solid.visible = false
       if (!visible) continue
@@ -344,7 +364,14 @@ export async function makeSky(scene, camera, renderer) {
         }
         mesh.updateMatrix()
         sphere.copy(mesh.geometry.boundingSphere).applyMatrix4(mesh.matrix)
-        sphere.radius += 0.067 * mesh.scale.x + 0.072 * Math.abs(z)
+        sphere.radius += 0.067 * mesh.scale.x
+        // Only cull a repeat once even its nearest possible point has
+        // exactly the colour of the backdrop and the guides have ended.
+        if (!view && z > SIGHT && camera.position.distanceTo(sphere.center) - sphere.radius > SIGHT) {
+          mesh.visible = false
+          continue
+        }
+        sphere.radius += 0.072 * Math.abs(z)
         mesh.visible = frustum.intersectsSphere(sphere)
         if (!mesh.visible) continue
         if (solid) {
@@ -377,7 +404,7 @@ export async function makeSky(scene, camera, renderer) {
       const all = outline === 'all' && !solo
       if (cage) {
         cage.visible = all || current || hit
-        cage.material.opacity = 0.92 * (view ? 1 : 1 - smooth(z, 85, 129))
+        cage.material.opacity = 0.92 * (view ? 1 : 1 - smooth(z, 89, SIGHT))
       }
       const guide = hit
         ? 1
@@ -392,7 +419,7 @@ export async function makeSky(scene, camera, renderer) {
                   ? 0.72
                   : 0.82
             : 0
-      uniforms.guides.value = c.alongTrack && !view ? guide * (1 - smooth(z, 68, 110)) : guide
+      uniforms.guides.value = c.alongTrack && !view ? guide * (1 - smooth(z, 81, SIGHT)) : guide
       uniforms.focus.value = +hit
     }
     birds(t, solo || view ? 0 : detail, camera.position)

@@ -9,7 +9,7 @@ varying vec3 point,nWorld,basis;
 varying vec3 localPoint,localNormal;
 varying float feature;
 #endif
-varying float shadow;
+varying float shadow,density;
 `
 
 export const surfaceVS =
@@ -20,6 +20,23 @@ uniform float anchor;
 #ifdef ISLAND
 attribute float part;
 #endif
+// Average each long wave of humidity over the whole camera-to-surface
+// segment. Integrating sin(x) in closed form keeps the haze still in
+// world space as the camera advances, even at shallow viewing angles.
+float meanWave(float mid,float span){
+  return sin(mid)*(abs(span)<.002 ? 1. : sin(span)/span);
+}
+float airColumn(vec3 p){
+  vec3 mid=.5*(p+cameraPosition);
+  vec3 halfRay=.5*(p-cameraPosition);
+  float k=6.2831853/trackLength;
+  vec3 a=vec3(.224,.314,k), b=vec3(.353,-.145,-2.*k);
+  float ripple=.19*meanWave(dot(mid,a)-.7,dot(halfRay,a))
+              +.115*meanWave(dot(mid,b)+1.35,dot(halfRay,b));
+  // Approximate an exponential height falloff along the ray.
+  float drop=clamp(.032*halfRay.y,-.66,.66);
+  return exp(clamp(-.032*mid.y,-.49,.49))*(1.+drop*drop/6.+ripple);
+}
 float shade(vec3 p){
   float block=0.;
   for(int i=0;i<CASTERS;i++){
@@ -74,6 +91,7 @@ void main(){
   vec3 casterPoint=point;
   if(kind>0.&&kind<4.) casterPoint.z+=anchor-modelMatrix[3].z;
   shadow=kind>0. ? shade(casterPoint) : 0.;
+  density=kind>0. ? airColumn(point) : 1.;
   vec4 clip=projectionMatrix*viewMatrix*vec4(point,1.);
   gl_Position=clip;
 }
@@ -99,15 +117,18 @@ vec2 flowingUV(){
   p.x+=motion.y*(st.y-.42)*cos(t)*edge;
   return p;
 }
-float coverage(vec4 ink,vec2 uv,vec3 eye){
-  // The very last stretch is seen through the distant cloud shelf.
-  float visibility=1.;
-  if(kind>0.&&kind<4.&&studio<.5) {
-    float path=max(0.,length(cameraPosition-point)-163.);
-    visibility=exp(-.000061*path*path);
-  }
+// Reuse small strokes from the cloud sea at a different scale. Coordinates
+// stay on the curved surface, in the colour and the depth passes alike.
+float fleck(vec2 p) {
+  vec2 q=p*vec2(2.25,1.87)+vec2(.19,.12)*motion.x;
+  vec2 wave=abs(fract(q*.5)*2.-1.);
+  vec2 u=vec2(.187,.188)+wave*vec2(.619,.567);
+  return textureGrad(undercoat,u,dFdx(q)*.6,dFdy(q)*.6).g-.504;
+}
+float coverage(vec4 ink,vec2 uv,vec3 eye,out float filaments){
+  filaments=0.;
 #ifdef ISLAND
-  return visibility;
+  return 1.;
 #else
   vec2 edge=min(st,1.-st);
   float a=ink.a;
@@ -115,11 +136,18 @@ float coverage(vec4 ink,vec2 uv,vec3 eye){
   else a*=smoothstep(.0,.009,min(edge.x,edge.y));
   if(kind==1.||kind==2.){
     float cosV=abs(dot(normalize(nWorld),eye));
-    // Ease out a side face at its tangent, not at a time on the route.
-    float side=kind==2.?smoothstep(.26,.84,cosV):smoothstep(.11,.487,cosV);
+    float close=studio>.5?1.:1.-smoothstep(11.,34.,length(cameraPosition-point));
+    filaments=fleck(uv);
+    float broken=clamp(1.-cosV,0.,1.);
+    float ragged=filaments+.37*fleck(uv*1.891);
+    cosV+=mix(.29,.773,close)*ragged*broken;
+    // Break up the silhouette at grazing angles.
+    float side=kind==2.?smoothstep(.34,.936,cosV):smoothstep(.187,.629+.139*close,cosV);
     if(kind==1.){
       float oblique=abs(dot(basis,eye));
-      side=min(side,smoothstep(.045,.46,oblique));
+      side=min(side,smoothstep(.118,.517,oblique));
+      side*=1.-.71*smoothstep(.12,.39,broken)*smoothstep(.46,.735,-dot(nWorld,eye)*sign(dot(basis,eye)));
+      a=clamp(a+filaments*a*(1.-a)*1.635*close,0.,1.);
     }
     a*=side*smoothstep(.35,3.46,length(cameraPosition-point));
   }
@@ -133,7 +161,7 @@ float coverage(vec4 ink,vec2 uv,vec3 eye){
     a*=smoothstep(.012,.109,margin+.098*brush);
     a=mix(a,smoothstep(.15,.83,a+brush*3.54*a*(1.-a)),soft*.68);
   }
-  return a*visibility;
+  return a;
 #endif
 }
 `
@@ -147,7 +175,8 @@ uniform vec2 clipRange;
 void main(){
   vec2 uv=flowingUV();
   vec4 ink=texture2D(tex,uv,-.29);
-  float a=coverage(ink,uv,normalize(cameraPosition-point))*amount;
+  float unused;
+  float a=coverage(ink,uv,normalize(cameraPosition-point),unused)*amount;
   if(a<.08)discard;
   // Push low-density paint progressively deeper. Taking the minimum
   // gives a continuous occlusion envelope instead of a binary alpha test.
@@ -162,7 +191,7 @@ void main(){
 export const paintFS =
   samplePaint +
   `
-uniform sampler2D front,coverageMap;
+uniform sampler2D front,coverageMap,vista;
 uniform vec2 resolution, clipRange;
 uniform float guides,detail,focus,proof;
 uniform vec3 frameColor;
@@ -311,9 +340,9 @@ vec3 lightStone(vec3 pigment,vec3 n,vec3 eye){
 // The optical path through lower, denser air is longer. Distant paint
 // loses contrast toward the horizon and warms toward the sun.
 vec3 air(vec3 c,vec3 eye,float distance){
-  float elevation=clamp(-.016*(point.y+cameraPosition.y),-.57,.54);
-  float path=exp(elevation)*max(0.,distance-7.);
-  float extinction=1.-exp(-(.00074*path+.000019*path*path));
+  float path=density*max(0.,distance-7.);
+  float extra=max(0.,path-31.);
+  float extinction=1.-exp(-(.00081*path+.000019*path*path+.0000047*extra*extra*extra));
   float sunward=pow(max(0.,dot(-eye,sun)),4.);
   vec3 haze=mix(vec3(.524,.729,.916),vec3(.77,.882,.984),smoothstep(-.33,.038,-eye.y));
   haze+=sunward*vec3(.21,.138,.057);
@@ -331,7 +360,8 @@ void main(){
   if(dot(n,eye)<0.)n=-n;
   vec4 ink=kind==4.?sea():texture2D(tex,uv,-.29-.28*float(kind==3.));
   vec3 pigment=ink.rgb/max(ink.a,.003);
-  float a=coverage(ink,uv,eye);
+  float flow;
+  float a=coverage(ink,uv,eye,flow);
   vec3 color;
   #ifdef ISLAND
   color=lightStone(islandPigment(pigment,ink.a),n,eye);
@@ -339,12 +369,33 @@ void main(){
   {
     vec4 avg=textureLod(tex,uv,5.7);
     float low=kind==4.?pigment.g:avg.g/max(avg.a,.023);
+    if(kind==1.||kind==2.){
+      float close=studio>.5?1.:1.-smoothstep(11.,30.,distance);
+      float granulation=flow-fleck(uv+.00781);
+      pigment+=vec3(.928,.979,1.)*close*(.071*granulation+.052*flow);
+      if(kind==1.){
+        float lift=(1.-smoothstep(.26,.82,ink.a))*close;
+        pigment=mix(pigment,max(pigment,vec3(.58,.72,.883)),.37*lift);
+      }
+    }
+    // Evaluate texture gradients before rejecting empty brushwork.
+    if(kind<1.5&&a<=0.&&guides==0.)discard;
     color=lightCloud(pigment,low,pigment.g-low,n,eye);
   }
 #endif
   if(kind>0.&&studio<.5)color=air(color,eye,distance);
   vec3 hi=max(vec3(0.),color-.845);
   color=min(color,vec3(.845))+.154*(1.-exp(-hi*6.5));
+  if(kind>0.&&kind<4.&&studio<.5){
+    // Airlight approaches the colour of this ray of the sky. The painted
+    // silhouette retains its own opacity all the way to the horizon.
+    float travel=distance+clamp(.28*(density-1.)*distance,-6.,10.);
+    vec3 limit=texture2D(vista,gl_FragCoord.xy/resolution).rgb;
+    float end=float(SIGHT)-6.;
+    if(travel>=end&&guides==0.)discard;
+    float haze=smoothstep(68.,end,travel);
+    color=mix(color,limit,haze);
+  }
   if(kind==4.){
     float reach=length(delta.xz);
     a*=1.-smoothstep(98.,165.,reach);

@@ -46,10 +46,50 @@ function core(c) {
   return geom
 }
 
-function shell(c) {
+// A small height field sampled once per painting. Preserve the direction of
+// each brush stroke and let the dense, lit lobes bulge above their skirts.
+const reliefMaps = new WeakMap()
+const columns = 44,
+  rows = 32
+function relief(texture) {
+  const image = texture.image
+  if (reliefMaps.has(image)) return reliefMaps.get(image)
+  const canvas = document.createElement('canvas')
+  const w = columns + 1,
+    h = rows + 1
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(image, 0, 0, w, h)
+  const pixels = ctx.getImageData(0, 0, w, h).data
+  let field = new Float32Array(w * h)
+  let blurred = new Float32Array(w * h)
+  for (let i = 0; i < field.length; i++) {
+    const a = pixels[4 * i + 3] / 255
+    const light = (0.31 * pixels[4 * i] + 0.69 * pixels[4 * i + 1]) / 255
+    field[i] = Math.sqrt(a) * (0.38 + 0.62 * light)
+  }
+  // Broad forms only. Small highlights stay on the surface.
+  for (let pass = 0; pass < 6; pass++) {
+    for (let i = 0; i < field.length; i++) {
+      const left = i % w === 0 ? i : i - 1,
+        right = i % w === columns ? i : i + 1
+      const up = i < w ? i : i - w,
+        down = i >= w * rows ? i : i + w
+      blurred[i] = 0.25 * field[i] + 0.1875 * (field[left] + field[right] + field[up] + field[down])
+    }
+    ;[field, blurred] = [blurred, field]
+  }
+  reliefMaps.set(image, field)
+  return field
+}
+
+function shell(c, texture) {
   const large = c.height > 7,
     wisp = c.height <= 3.6
-  const geom = grid(large ? 32 : wisp ? 9 : 16, large ? 21 : wisp ? 3 : 8)
+  const reliefField = texture && c.height > 4.8 && c.layer === 5 ? relief(texture) : null
+  const geom = reliefField ? grid(columns, rows) : grid(large ? 32 : wisp ? 9 : 16, large ? 21 : wisp ? 3 : 8)
   const p = geom.attributes.position
   const bend = c.bend ?? (large ? 0.225 : wisp ? 0.076 : 0.153)
   const ratio = c.height / c.width
@@ -57,7 +97,14 @@ function shell(c) {
     const x = p.getX(i),
       y = p.getY(i)
     const ridge = 0.105 * Math.sin(x * 9 + c.seed + 2 * y) * Math.cos(y * 6 - c.seed)
-    const z = bend * (0.24 - 3.3 * sq(x) - 2.65 * sq(y) * ratio + ridge)
+    let z = bend * (0.24 - 3.3 * sq(x) - 2.65 * sq(y) * ratio + ridge)
+    if (reliefField) {
+      const depth = reliefField[i]
+      // Smaller lobes keep the curved return from reading as one smooth arc.
+      const ribs = Math.sin(18 * x + 6 * y + c.seed) * Math.cos(12 * y - 5 * x - c.seed)
+      const folds = Math.sin(29 * x - 11 * y + 2 * c.seed) * Math.cos(22 * y + 13 * x + c.seed)
+      z = 0.92 * z + Math.min(0.123, ratio * 0.16) * (depth - 0.535) + 0.0147 * ribs + 0.004 * folds
+    }
     p.setXYZ(i, x, y, z)
   }
   geom.computeVertexNormals()
@@ -82,7 +129,7 @@ export function buildForm(c, texture) {
     scale.setScalar(w)
     rotation.set(model.pitch, model.yaw, 0, 'YXZ')
   } else {
-    geometry = c.core ? core(c) : shell(c)
+    geometry = c.core ? core(c) : shell(c, texture)
     const yaw = c.yaw ?? -Math.atan2(c.x, 38) * (c.landmark ? 0.39 : 0.79) + 0.119 * Math.sin(c.seed * 3)
     const tilt = c.tilt ?? Math.atan2(-c.y, 39) * 0.78 + 0.08 * Math.cos(2 * c.seed)
     rotation.set(-tilt, yaw, angle, 'YXZ')
