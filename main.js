@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { noon } from './sunlight.js'
 import { makeSky, src, colors } from './sky.js'
 
 const $ = (id) => document.getElementById(id)
@@ -22,6 +23,10 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight, false)
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
+  const halfAngle = Math.atan(1 / camera.projectionMatrix.elements[0])
+  const x = 44 * Math.sin(halfAngle),
+    y = -44 * Math.cos(halfAngle)
+  $('cone').firstElementChild.setAttribute('d', `M0 0 L${-x} ${y} A44 44 0 0 1 ${x} ${y}Z`)
   redraw = true
 }
 resize()
@@ -37,7 +42,7 @@ const layers = [
   ['积云与云峰', '高耸的云冠迎着光，深蓝的云底在下方连成阴影。'],
   ['云谷与浮岛', '碎云掠过起伏的谷底，三座浮岛衬出云海的尺度。'],
   ['近景云岸', '弯曲的云片包裹着云体。拖动时间轴，看云峰如何从交错的缝隙中显现。'],
-  ['阳光与飞鸟', '光雾穿过高空的薄云，飞鸟从岛屿前方滑翔而过。'],
+  ['阳光与飞鸟', '按 L 移动太阳，观察云层和浮岛的投影。左键拖动，可以回望刚飞过的云岸。'],
 ]
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 let time = 0,
@@ -111,7 +116,8 @@ function spatial() {
     $('arrange').hidden = true
   } else selectModel(0)
   drag = null
-  look.set(0, 0)
+  turn = 0
+  peek.set(0, 0)
   hidden = false
   $('guide').hidden = true
   document.body.classList.toggle('spatial', !!view)
@@ -126,20 +132,132 @@ function spatial() {
   wake()
 }
 $('spaceView').onclick = spatial
-// In flight the secondary button turns the head about the eye. There is
-// no orbit or camera roll. The main composition returns on release.
+// Bearing is relative to the fixed course. Dragging pans the view
+// around the eye, with no translation or roll. Peek is temporary.
+const peek = new T.Vector2()
+let bearing = 0,
+  turn = 0
+function face(angle = 0) {
+  bearing = T.MathUtils.euclideanModulo(angle + 180, 360) - 180
+  if (Math.abs(bearing) < 0.00001) bearing = 0
+  $('heading').disabled = !bearing
+  $('heading').querySelector('span').textContent = bearing
+    ? (bearing < 0 ? '左 ' : '右 ') + Math.round(Math.abs(bearing)) + '°　回正 C'
+    : '拖动环顾 360°'
+  $('needle').style.transform = 'rotate(' + -bearing + 'deg)'
+  redraw = true
+}
+function forward() {
+  drag = null
+  turn = 0
+  face()
+  peek.set(0, 0)
+}
+// A review link opens on the specified frame, ready to pan or resume.
+// With no valid timestamp the normal playback preferences still apply.
+const shot = new URLSearchParams(location.search)
+const at = Number(shot.get('t')?.trim() || NaN)
+if (at >= 0 && at < 60) {
+  time = journey = at
+  playing = false
+  const yaw = Number(shot.get('yaw'))
+  if (Number.isFinite(yaw)) face(yaw)
+}
+$('heading').onclick = forward
+const lighting = { ...noon },
+  requestedSun = { ...noon }
+const panel = $('lighting')
+function openLight(show) {
+  redraw = true
+  panel.hidden = !show
+  $('light').setAttribute('aria-expanded', String(show))
+  if (show) {
+    $('guide').hidden = true
+    hidden = false
+  }
+  wake()
+}
+function moveSun(azimuth, elevation) {
+  requestedSun.azimuth = Math.round(T.MathUtils.clamp(azimuth, -180, 180))
+  requestedSun.elevation = Math.round(T.MathUtils.clamp(elevation, 10, 72))
+  for (const key of ['azimuth', 'elevation']) {
+    $(key).value = requestedSun[key]
+    $(key + 'Value').value = requestedSun[key] + '°'
+  }
+  const radius = 44 - requestedSun.elevation * 0.475
+  $('beam').setAttribute('transform', 'rotate(' + requestedSun.azimuth + ')')
+  $('beamPath').setAttribute('d', 'M0 -6V-' + radius)
+  $('sunPoint').setAttribute('cy', -radius)
+  redraw = true
+}
+// Keep the sun moving continuously between input events. Take the short
+// arc through the back of the compass even as the dial wraps at ±180°.
+function followSun(dt) {
+  if (lighting.azimuth === requestedSun.azimuth && lighting.elevation === requestedSun.elevation) return
+  const yaw = T.MathUtils.euclideanModulo(requestedSun.azimuth - lighting.azimuth + 180, 360) - 180
+  const rise = requestedSun.elevation - lighting.elevation
+  if (reduced.matches || Math.max(Math.abs(yaw), Math.abs(rise)) < 0.024) {
+    Object.assign(lighting, requestedSun)
+  } else {
+    const step = 1 - Math.exp(-dt * 18)
+    lighting.azimuth += yaw * step
+    lighting.elevation += rise * step
+  }
+  redraw = true
+}
+$('light').onclick = () => openLight(panel.hidden)
+$('noon').onclick = () => moveSun(noon.azimuth, noon.elevation)
+for (const slider of [$('azimuth'), $('elevation')]) {
+  slider.oninput = () => moveSun(+$('azimuth').value, +$('elevation').value)
+  slider.onpointerup = () => slider.blur()
+}
+const dial = $('dial')
+function pointSun(e) {
+  const q = dial.getBoundingClientRect()
+  const x = 108 * ((e.clientX - q.left) / q.width - 0.5),
+    y = 108 * ((e.clientY - q.top) / q.height - 0.5)
+  const radius = Math.hypot(x, y)
+  moveSun(radius < 4 ? lighting.azimuth : T.MathUtils.radToDeg(Math.atan2(x, -y)), (44 - radius) / 0.475)
+}
+dial.onpointerdown = (e) => {
+  if (e.button !== 0) return
+  dial.setPointerCapture(e.pointerId)
+  pointSun(e)
+}
+dial.onpointermove = (e) => {
+  if (dial.hasPointerCapture(e.pointerId)) pointSun(e)
+}
+moveSun(noon.azimuth, noon.elevation)
+
 canvas.addEventListener('contextmenu', (e) => e.preventDefault())
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== (view ? 0 : 2)) return
+  if (drag || (e.button !== 0 && (view || e.button !== 2))) return
   canvas.setPointerCapture(e.pointerId)
-  drag = { x: e.clientX, y: e.clientY, id: e.pointerId, yaw: look.x, pitch: look.y }
+  turn = 0
+  drag = {
+    x: e.clientX,
+    y: e.clientY,
+    id: e.pointerId,
+    button: e.button,
+    bearing,
+    yaw: peek.x,
+    pitch: peek.y,
+  }
 })
 canvas.addEventListener('pointermove', (e) => {
   if (!drag || drag.id !== e.pointerId) return
   const rate = 4 / Math.max(520, innerHeight)
   if (!view) {
-    look.x = T.MathUtils.clamp(drag.yaw - (e.clientX - drag.x) * rate * 0.164, -0.166, 0.166)
-    look.y = T.MathUtils.clamp(drag.pitch - (e.clientY - drag.y) * rate * 0.152, -0.09, 0.09)
+    if (drag.button === 0) {
+      // Keep the original sightline beneath the pointer. The optical
+      // axis stays level and the camera does not orbit a distant pivot.
+      const focalLength = 0.5 * innerWidth * camera.projectionMatrix.elements[0]
+      const ray = (x) => Math.atan2(x - 0.5 * innerWidth, focalLength)
+      face(drag.bearing + T.MathUtils.radToDeg(ray(drag.x) - ray(e.clientX)))
+    } else {
+      peek.x = T.MathUtils.clamp(drag.yaw - (e.clientX - drag.x) * rate * 0.164, -0.166, 0.166)
+      peek.y = T.MathUtils.clamp(drag.pitch - (e.clientY - drag.y) * rate * 0.152, -0.09, 0.09)
+    }
     redraw = true
     return
   }
@@ -154,6 +272,10 @@ canvas.addEventListener('lostpointercapture', () => {
 })
 window.addEventListener('blur', () => {
   drag = null
+  turn = 0
+})
+window.addEventListener('keyup', (e) => {
+  if (e.code === (turn > 0 ? 'ArrowRight' : 'ArrowLeft')) turn = 0
 })
 canvas.addEventListener(
   'wheel',
@@ -279,6 +401,7 @@ layers.forEach(([name], i) => {
 })
 function inspect() {
   inspecting = !inspecting
+  turn = 0
   hidden = false
   $('guide').hidden = true
   $('inspect').hidden = !inspecting
@@ -309,6 +432,7 @@ reduced.onchange = () => {
     playback()
   }
 }
+$('seek').onpointerup = () => $('seek').blur()
 $('seek').oninput = (e) => {
   const value = +e.target.value
   if (cruise) journey = (journey + value - time + 60) % 60
@@ -319,6 +443,7 @@ $('seek').oninput = (e) => {
 $('fullscreen').onclick = () =>
   document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
 $('help').onclick = () => {
+  openLight(false)
   $('guide').hidden = !$('guide').hidden
   hidden = false
 }
@@ -331,6 +456,11 @@ window.addEventListener('focusin', wake)
 window.addEventListener('keydown', (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.repeat) return
   wake()
+  if (
+    (e.target === $('azimuth') || e.target === $('elevation')) &&
+    ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.code)
+  )
+    return
   if (view) {
     if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
       if (e.target === $('spread')) return
@@ -345,6 +475,12 @@ window.addEventListener('keydown', (e) => {
     if (['KeyD', 'KeyM', 'Space'].includes(e.code)) spatial()
   }
   switch (e.code) {
+    case 'KeyL':
+      $('light').click()
+      break
+    case 'KeyC':
+      if (!view) forward()
+      break
     case 'KeyV':
       spatial()
       break
@@ -368,6 +504,7 @@ window.addEventListener('keydown', (e) => {
       break
     case 'Escape':
       if (!$('guide').hidden) $('guide').hidden = true
+      else if (!panel.hidden) openLight(false)
       else if (view) spatial()
       else if (solo) focus('')
       else if (inspecting) inspect()
@@ -381,17 +518,20 @@ window.addEventListener('keydown', (e) => {
     case 'KeyR':
       if (inspecting) inspect()
       time = journey = 0
-      look.set(0, 0)
+      forward()
       redraw = true
       break
     case 'ArrowLeft':
-      if (inspecting && e.target !== $('seek')) showLayer(step - 1)
-      else return
+    case 'ArrowRight': {
+      if (e.target === $('seek')) return
+      const dir = e.code === 'ArrowRight' ? 1 : -1
+      if (inspecting) showLayer(step + dir)
+      else if (!drag) {
+        turn = dir
+        face(bearing + dir * 1.25)
+      }
       break
-    case 'ArrowRight':
-      if (inspecting && e.target !== $('seek')) showLayer(step + 1)
-      else return
-      break
+    }
     default:
       return
   }
@@ -400,6 +540,7 @@ window.addEventListener('keydown', (e) => {
 function frame(now) {
   const dt = Math.max(0, Math.min(0.1, (now - last) / 1000))
   last = now
+  followSun(dt)
   const seeking = $('seek').matches(':active')
   if (running() && !seeking && stage === step) {
     time = (time + dt) % 60
@@ -410,18 +551,27 @@ function frame(now) {
     stage += reduced.matches ? step - stage : T.MathUtils.clamp(step - stage, -dt * 7, dt * 7)
     redraw = true
   }
-  if (!view && !drag && look.lengthSq() > 0) {
-    look.multiplyScalar(Math.exp(-9 * dt))
-    if (reduced.matches || look.lengthSq() < 1e-9) look.set(0, 0)
+  if (!view && turn) {
+    face(bearing + turn * dt * 53)
+    wake()
+  }
+  if (!view && drag?.button !== 2 && peek.lengthSq() > 0) {
+    peek.multiplyScalar(Math.exp(-9 * dt))
+    if (reduced.matches || peek.lengthSq() < 1e-9) peek.set(0, 0)
     redraw = true
   }
   if (redraw) {
+    look.set(-T.MathUtils.degToRad(bearing) + peek.x, peek.y)
+    if (!panel.hidden) {
+      const direction = view ? view.azimuth : look.x
+      $('cone').setAttribute('transform', 'rotate(' + -T.MathUtils.radToDeg(direction) + ')')
+    }
     const outlines = view
       ? wire
         ? 'all'
         : 0
       : borderMode || (inspecting && $('bounds').checked ? 'current' : 0)
-    update(time, journey, stage, outlines, solo, view, look)
+    update(time, journey, stage, outlines, solo, view, look, lighting)
     redraw = false
     const clock = '00:' + pad(Math.floor(time))
     if ($('clock').textContent !== clock) $('clock').textContent = clock
@@ -431,10 +581,25 @@ function frame(now) {
   hud.classList.toggle(
     'gone',
     hidden ||
-      (!view && !borderMode && !inspecting && playing && $('guide').hidden && !seeking && now - idle > 6500),
+      (!view &&
+        !borderMode &&
+        !inspecting &&
+        !drag &&
+        playing &&
+        panel.hidden &&
+        $('guide').hidden &&
+        !seeking &&
+        now - idle > 6500),
   )
 }
 canvas.addEventListener('webglcontextrestored', () => (redraw = true))
+// A side view can omit every island and bird. Prepare their materials
+// before showing a bookmarked angle, so the first turn back is smooth.
+// Both draws happen in the same task while the flight is paused.
+if (bearing) {
+  update(time, journey, stage, 0, '', null, look, lighting)
+  frame(performance.now())
+}
 $('loading').hidden = true
 hud.hidden = false
 playback()

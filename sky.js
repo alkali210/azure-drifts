@@ -2,7 +2,9 @@ import * as T from 'three'
 import { compose, TRACK } from './scenery.js'
 import { flock } from './birds.js'
 import { buildForm, HORIZON } from './forms.js'
-import { surfaceVS, paintFS, depthFS, quadVS, skyFS, glowFS, mistFS } from './light.js'
+import { surfaceVS, paintFS, depthFS, borderFS, quadVS, skyFS, glowFS, mistFS } from './light.js'
+
+import { noon, separateLight, lightingVolume, lightAtlas, setSun } from './sunlight.js'
 
 const TAU = 2 * Math.PI
 const SIGHT = 140 // Upper bound of the atmospheric range, in world units.
@@ -11,21 +13,17 @@ export const src = (name) => window.azureArt?.[name] ?? './art/' + name + '.webp
 export const colors = ['#ffffff', '#59efff', '#d290ff', '#ff9d35', '#3ff3a6', '#ff5e78', '#ffec52']
 const swatches = colors.map((hex) => new T.Color(hex).convertLinearToSRGB())
 
-// The islets translate without turning. Cache the sun's view of each local
-// mesh once. Leave the animated cloth and rotor out of the fixed shadows.
-function islandLight(renderer, geometry, rotation, sun) {
+// Cache the sun's view of each local mesh until the sun moves.
+// Thin cloth and moving rotor blades do not cast a static shadow.
+function islandLight(renderer, geometry, rotation, sun, lamps) {
   const size = 640
   const depth = new T.DepthTexture(size, size, T.UnsignedIntType)
   depth.compareFunction = T.LessEqualCompare
   depth.minFilter = depth.magFilter = T.LinearFilter
   const buffer = new T.WebGLRenderTarget(size, size, { depthTexture: depth })
   const light = new T.OrthographicCamera(-0.56, 0.56, 0.56, -0.56, 0.1, 2.3)
-  light.position
-    .copy(sun)
-    .applyQuaternion(new T.Quaternion().setFromEuler(rotation).invert())
-    .multiplyScalar(1.2)
-  light.lookAt(0, 0, 0)
-  light.updateMatrixWorld()
+  const local = new T.Quaternion().setFromEuler(rotation).invert()
+  const sunView = new T.Matrix4()
   const mask = new T.ShaderMaterial({
     side: T.DoubleSide,
     colorWrite: false,
@@ -38,15 +36,20 @@ function islandLight(renderer, geometry, rotation, sun) {
   const scene = new T.Scene()
   scene.add(new T.Mesh(geometry, mask))
   const bake = () => {
+    light.position.copy(sun).applyQuaternion(local).multiplyScalar(1.2)
+    light.lookAt(0, 0, 0)
+    light.updateMatrixWorld()
+    sunView.multiplyMatrices(light.projectionMatrix, light.matrixWorldInverse)
     renderer.setRenderTarget(buffer)
     renderer.render(scene, light)
     renderer.setRenderTarget(null)
   }
+  lamps.push(bake)
   bake()
   renderer.domElement.addEventListener('webglcontextrestored', bake)
   return {
     shadowDepth: { value: depth },
-    sunView: { value: new T.Matrix4().multiplyMatrices(light.projectionMatrix, light.matrixWorldInverse) },
+    sunView: { value: sunView },
   }
 }
 
@@ -76,28 +79,50 @@ export async function makeSky(scene, camera, renderer) {
       }),
     ),
   )
-  const casters = cards
-    .filter((c) => c.core || c.island)
-    .map((c) => new T.Vector4(c.x, c.y, -c.depth, c.width * (c.core ? 0.51 : 0.261)))
-  const defs = { CASTERS: casters.length, SIGHT }
+  const lamps = []
+  const mainBank = cards.find((c) => c.formation === 42)
+  const forms = new Map(cards.map((c) => [c, buildForm(c, textures.get(c.id))]))
+  const maps = new Map()
+  const banks = new Set(
+    cards
+      .filter(
+        (c) =>
+          c.formation &&
+          !c.core &&
+          c.height > 5 &&
+          c.width < 2.25 * c.height &&
+          (c.opacity ?? 1) > 0.86 &&
+          c.id !== 'breeze',
+      )
+      .map((c) => c.id),
+  )
+  for (const [id, texture] of textures)
+    if (!surfaces.includes(id)) maps.set(id, separateLight(texture.image, banks.has(id)))
+  const volume = lightingVolume(forms, maps, mainBank)
+  const defs = { SIGHT }
   const depthScene = new T.Scene()
   const target = new T.WebGLRenderTarget(1, 1, {
     minFilter: T.NearestFilter,
     magFilter: T.NearestFilter,
     depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType),
   })
-  // In the turntable we can look through the same group from any side.
-  // Blend optical density into a separate target there to avoid sorting pops.
+  // The flight and the turntable both show the banks from all sides.
+  // Blend optical density into a separate target to avoid sorting pops.
   const stack =
     renderer.extensions.has('EXT_color_buffer_float') ||
     renderer.extensions.has('EXT_color_buffer_half_float')
       ? new T.WebGLRenderTarget(1, 1, {
           type: T.HalfFloatType,
-          depthBuffer: false,
+          count: 4,
+          depthBuffer: true,
           minFilter: T.NearestFilter,
           magFilter: T.NearestFilter,
         })
       : null
+  if (stack) {
+    stack.textures[2].format = T.RedFormat
+    stack.textures[3].type = T.UnsignedByteType
+  }
   const resolution = new T.Vector2()
   const common = {
     studio: { value: 0 },
@@ -111,10 +136,13 @@ export async function makeSky(scene, camera, renderer) {
     front: { value: target.depthTexture },
     resolution: { value: resolution },
     clipRange: { value: new T.Vector2(camera.near, camera.far) },
-    sun: { value: new T.Vector3(-0.62, 0.91, -0.87).normalize() },
-    casters: { value: casters },
+    sun: { value: setSun(new T.Vector3(), noon) },
+    ...volume,
+    scattering: { value: 1 },
     proof: { value: 0 },
+    allFrames: { value: 0 },
   }
+  common.exposureMap = lightAtlas(renderer, volume, common.sun, lamps)
   const quad = new T.PlaneGeometry()
   function overlay(fragmentShader, order, blending) {
     const mesh = new T.Mesh(
@@ -136,26 +164,71 @@ export async function makeSky(scene, camera, renderer) {
   }
   const sky = overlay(skyFS, -10000, T.NoBlending)
   sky.material.uniforms = { ...common, stack: { value: stack?.texture ?? null } }
-  // The horizon is painted first. A long view through mist should tend
-  // to the light in its own direction, even in front of the darker sea.
+  // The horizon, the interleaved banks and the final scattering are
+  // separate passes. The sky can be viewed along any bearing.
   const distant = new T.Scene()
-  distant.add(sky.clone())
+  const backdrop = sky.clone()
+  backdrop.material = new T.ShaderMaterial({
+    vertexShader: quadVS,
+    fragmentShader: skyFS,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    blending: T.NoBlending,
+  })
+  backdrop.material.uniforms = { ...common, weighted: { value: 0 }, stack: { value: null } }
+  distant.add(backdrop)
   const horizonMap = new T.WebGLRenderTarget(1, 1, { depthBuffer: false })
   const background = overlay(
     `
-    uniform sampler2D vista;
+    uniform sampler2D vista,stack,filament,extinction,islands;
+    uniform float weighted;
     uniform vec2 resolution;
+    vec3 resolve(vec2 uv){
+      vec3 c=texture2D(vista,uv).rgb;
+      if(weighted>.5){
+        vec4 terrain=texture2D(islands,uv);
+        c=mix(c,terrain.rgb,terrain.a);
+        vec4 cloud=texture2D(stack,uv);
+        vec4 mist=texture2D(filament,uv);
+        float mass=texture2D(extinction,uv).r;
+        c=mix(c,cloud.rgb/max(.0000005,cloud.a),1.-exp(-mass));
+        c=mix(c,mist.rgb/max(.0001,mist.a),1.-exp(-mist.a));
+      }
+      return c;
+    }
     void main(){
-      gl_FragColor=texture2D(vista,gl_FragCoord.xy/resolution);
+      vec2 uv=gl_FragCoord.xy/resolution;
+      vec2 d=1./resolution;
+      vec3 c=resolve(uv);
+      // The accumulation buffer is single-sampled. Filter narrow spires
+      // and foliage after compositing, leaving broad strokes untouched.
+      vec3 a=resolve(uv+vec2(d.x,0.)), b=resolve(uv-vec2(d.x,0.));
+      vec3 e=resolve(uv+vec2(0.,d.y)), f=resolve(uv-vec2(0.,d.y));
+      vec3 mean=.25*(a+b+e+f);
+      vec3 span=max(max(a,b),max(e,f))-min(min(a,b),min(e,f));
+      vec3 contrast=max(span,abs(c-mean));
+      float edge=smoothstep(.057,.205,dot(contrast,vec3(.29,.59,.12)));
+      gl_FragColor=vec4(mix(c,mean,.471*edge),1.);
     }`,
     -10000,
     T.NoBlending,
   )
-  background.material.uniforms = { resolution: common.resolution, vista: { value: horizonMap.texture } }
+  background.material.uniforms = {
+    resolution: common.resolution,
+    weighted: common.weighted,
+    vista: { value: horizonMap.texture },
+    filament: { value: stack?.textures[1] ?? null },
+    extinction: { value: stack?.textures[2] ?? null },
+    islands: { value: stack?.textures[3] ?? null },
+    stack: { value: stack?.texture ?? null },
+  }
   const composite = new T.Scene()
-  composite.add(sky.clone())
+  composite.add(sky, background)
   const veil = overlay(mistFS, 9900, T.NormalBlending)
-  const glow = overlay(glowFS, 10000, T.AdditiveBlending)
+  const glow = overlay(glowFS, 10000, T.NormalBlending)
+  const overlays = new T.Scene()
+  overlays.add(veil, glow)
   const instances = []
   for (const c of cards) {
     const tex = textures.get(c.id)
@@ -173,16 +246,21 @@ export async function makeSky(scene, camera, renderer) {
       alongTrack,
     } = c
     const kind = island ? 3 : ground ? 4 : core ? 2 : alongTrack ? 1 : 0
-    const { geometry, scale, rotation } = buildForm(c, tex)
-    const repeats = alongTrack ? 2 : 1
-    const stoneLight = island && islandLight(renderer, geometry, rotation, common.sun.value)
+    const { geometry, scale, rotation } = forms.get(c)
+    const repeats = alongTrack ? 4 : 1
+    const stoneLight = island && islandLight(renderer, geometry, rotation, common.sun.value, lamps)
     for (let segment = 0; segment < repeats; segment++) {
       const uniforms = {
         ...common,
+        weighted: alongTrack ? common.weighted : { value: 0 },
         kind: { value: kind },
         vista: { value: alongTrack ? horizonMap.texture : null },
         tex: { value: tex },
-        anchor: { value: -c.depth },
+        reliefMap: { value: maps.get(c.id) },
+        underMap: { value: maps.get('rift') },
+        level: { value: c.layer },
+        painting: { value: new T.Vector2(c.width / c.height, kind === 0 ? (c.angle ?? 0) : 0) },
+        backing: { value: c.formation && kind === 1 ? smooth(c.height, 1.52, 4.1) : 0 },
         undercoat: { value: textures.get('rift') },
         amount: { value: 1 },
         stationDepth: { value: 0 },
@@ -226,6 +304,21 @@ export async function makeSky(scene, camera, renderer) {
       mesh.frustumCulled = false
       if (alongTrack) scene.add(mesh)
       else distant.add(mesh)
+      const border = new T.Mesh(
+        geometry,
+        new T.ShaderMaterial({
+          ...options,
+          fragmentShader: borderFS,
+          transparent: true,
+          depthWrite: false,
+          depthTest: false,
+        }),
+      )
+      border.material.forceSinglePass = true
+      border.frustumCulled = false
+      border.matrixAutoUpdate = false
+      border.matrix = mesh.matrix
+      overlays.add(border)
       let cage
       if (island) {
         geometry.computeBoundingBox()
@@ -243,7 +336,9 @@ export async function makeSky(scene, camera, renderer) {
         )
         geometry.boundingBox.getCenter(cage.position)
         cage.renderOrder = 8100
-        mesh.add(cage)
+        overlays.add(cage)
+        cage.matrixAutoUpdate = false
+        cage.matrix.makeTranslation(...cage.position.toArray())
         box.dispose()
       }
       let solid
@@ -254,10 +349,10 @@ export async function makeSky(scene, camera, renderer) {
         solid.matrix = mesh.matrix
         depthScene.add(solid)
       }
-      instances.push({ c, mesh, uniforms, segment, solid, cage, kind })
+      instances.push({ c, mesh, uniforms, segment, solid, cage, border, kind })
     }
   }
-  const birds = flock(scene)
+  const birds = flock(overlays, common)
   const frustum = new T.Frustum()
   const mvp = new T.Matrix4()
   const sphere = new T.Sphere()
@@ -268,7 +363,7 @@ export async function makeSky(scene, camera, renderer) {
     renderer.setRenderTarget(target)
     renderer.render(depthScene, camera)
     background.visible = !common.studio.value
-    sky.visible = !background.visible && !common.weighted.value
+    sky.visible = !background.visible
     if (background.visible) {
       if (horizonMap.width !== resolution.x || horizonMap.height !== resolution.y)
         horizonMap.setSize(resolution.x, resolution.y)
@@ -281,25 +376,33 @@ export async function makeSky(scene, camera, renderer) {
       renderer.setRenderTarget(stack)
       renderer.setClearColor(0, 0)
       renderer.render(scene, camera)
-      renderer.setRenderTarget(null)
-      renderer.render(composite, camera)
-    } else {
-      renderer.setRenderTarget(null)
-      renderer.render(scene, camera)
     }
+    renderer.setRenderTarget(null)
+    renderer.render(composite, camera)
+    renderer.autoClear = false
+    if (!common.weighted.value) renderer.render(scene, camera)
+    renderer.render(overlays, camera)
+    renderer.autoClear = true
   }
 
   // Adjacent stretches occupy real positions along the route. Never scale,
   // accelerate or respawn a piece in the visible part of the corridor.
   function station(c, traveled, segment) {
-    const tail = 29
+    const tail = TRACK * 2
     return ((c.depth - traveled + TRACK * 2 + tail) % TRACK) - tail + segment * TRACK
   }
   const targetPoint = new T.Vector3()
   const viewPoint = new T.Vector3()
-  const mainBank = cards.find((c) => c.formation === 42)
   const objects = [mainBank, ...cards.filter((c) => c.island)]
-  function update(time, journey, stage, outline, solo, view, look) {
+  let az = noon.azimuth,
+    el = noon.elevation
+  function update(time, journey, stage, outline, solo, view, look, lighting = noon) {
+    if (az !== lighting.azimuth || el !== lighting.elevation) {
+      az = lighting.azimuth
+      el = lighting.elevation
+      setSun(common.sun.value, lighting)
+      for (const bake of lamps) bake()
+    }
     const spread = view?.spread ?? 0
     const t = time / 60,
       s = (journey / 60 + 0.1) % 1,
@@ -323,7 +426,7 @@ export async function makeSky(scene, camera, renderer) {
       camera.rotation.set(look.y, look.x, 0, 'YXZ')
     }
     common.studio.value = +!!view
-    common.weighted.value = +(!!view && !model.island && !!stack)
+    common.weighted.value = +(!!stack && !solo && !model?.island)
     common.horizon.value = view ? 0 : HORIZON
     camera.projectionMatrix.elements[9] = -2 * common.horizon.value
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
@@ -332,13 +435,17 @@ export async function makeSky(scene, camera, renderer) {
     frustum.setFromProjectionMatrix(mvp)
     const detail = smooth(stage, 5, 6)
     common.phase.value = t * TAU
+    common.scattering.value = view ? 1 - smooth(spread, 0, 0.35) : smooth(stage, 4, 5)
     common.detail.value = detail
     common.aspect.value = camera.aspect
     common.proof.value = +!!solo
+    common.allFrames.value = +(outline === 'all')
     veil.visible = !view && !solo && detail > 0
-    glow.visible = !view
-    for (const { c, mesh, uniforms, segment, solid, cage, kind } of instances) {
+    glow.visible = !view && !solo && detail > 0
+    for (const { c, mesh, uniforms, segment, solid, cage, border, kind } of instances) {
       const { id, layer, depth, opacity = 1, wind = 0, seed } = c
+      border.visible = false
+      if (cage) cage.visible = false
       const drift = wind * Math.sin(t * TAU + seed)
       const hit = solo === id
       const z = !view && c.alongTrack ? station(c, distance, segment) : depth
@@ -352,7 +459,7 @@ export async function makeSky(scene, camera, renderer) {
       if (solid) solid.visible = false
       if (!visible) continue
       if (c.ground) {
-        mesh.position.set(0, -22, camera.position.z - 103)
+        mesh.position.set(0, -22, -TRACK * 0.5)
       } else if (c.alongTrack) {
         mesh.position.set(c.x + drift, c.y, view ? -depth : camera.position.z - z)
         if (spread && !c.core) {
@@ -367,7 +474,7 @@ export async function makeSky(scene, camera, renderer) {
         sphere.radius += 0.067 * mesh.scale.x
         // Only cull a repeat once even its nearest possible point has
         // exactly the colour of the backdrop and the guides have ended.
-        if (!view && z > SIGHT && camera.position.distanceTo(sphere.center) - sphere.radius > SIGHT) {
+        if (!view && camera.position.distanceTo(sphere.center) - sphere.radius > SIGHT) {
           mesh.visible = false
           continue
         }
@@ -379,12 +486,30 @@ export async function makeSky(scene, camera, renderer) {
           solid.matrixWorldNeedsUpdate = true
         }
       } else {
-        mesh.position.set(drift * depth, 0, camera.position.z)
+        mesh.position.set(
+          drift * depth * Math.cos(mesh.rotation.y),
+          0,
+          camera.position.z - drift * depth * Math.sin(mesh.rotation.y),
+        )
+        mesh.updateMatrix()
+        sphere.copy(mesh.geometry.boundingSphere).applyMatrix4(mesh.matrix)
+        if (!frustum.intersectsSphere(sphere)) {
+          mesh.visible = false
+          continue
+        }
       }
-      mesh.material.blending = common.weighted.value ? T.CustomBlending : T.NormalBlending
-      const centerDepth = view ? -viewPoint.copy(mesh.position).applyMatrix4(camera.matrixWorldInverse).z : z
+      // Opaque land establishes real Z before we accumulate any cloud.
+      // A tenuous foreground may tint a spire, but cannot erase it.
+      const accumulating = uniforms.weighted.value
+      mesh.material.blending = accumulating ? (c.island ? T.NoBlending : T.CustomBlending) : T.NormalBlending
+      mesh.material.depthTest = !!(c.island || accumulating)
+      const centerDepth = c.alongTrack
+        ? -viewPoint.copy(mesh.position).applyMatrix4(camera.matrixWorldInverse).z
+        : z
+      const range = c.alongTrack ? camera.position.distanceTo(mesh.position) : depth
       uniforms.stationDepth.value = centerDepth
-      mesh.renderOrder = (hit ? 5000 : 0) + (c.alongTrack ? -centerDepth : -2400 - depth)
+      mesh.renderOrder =
+        accumulating && c.island ? -5000 : (hit ? 5000 : 0) + (c.alongTrack ? -centerDepth : -2400 - depth)
       const strength = smooth(stage, layer - 1, layer) * opacity
       uniforms.amount.value = hit ? Math.sqrt(strength) : strength * (solo ? 0.104 : 1)
       const category = c.island ? 6 : layer
@@ -404,7 +529,11 @@ export async function makeSky(scene, camera, renderer) {
       const all = outline === 'all' && !solo
       if (cage) {
         cage.visible = all || current || hit
-        cage.material.opacity = 0.92 * (view ? 1 : 1 - smooth(z, 89, SIGHT))
+        if (cage.visible) {
+          cage.matrix.makeTranslation(...cage.position.toArray()).premultiply(mesh.matrix)
+          cage.matrixWorldNeedsUpdate = true
+        }
+        cage.material.opacity = 0.92 * (view ? 1 : 1 - smooth(range, 89, SIGHT))
       }
       const guide = hit
         ? 1
@@ -419,7 +548,13 @@ export async function makeSky(scene, camera, renderer) {
                   ? 0.72
                   : 0.82
             : 0
-      uniforms.guides.value = c.alongTrack && !view ? guide * (1 - smooth(z, 81, SIGHT)) : guide
+      uniforms.guides.value =
+        c.alongTrack && !view ? guide * (1 - smooth(range, all ? 22 : 54, all ? 81 : 117)) : guide
+      if (uniforms.guides.value > 0) {
+        border.visible = true
+        border.matrixWorldNeedsUpdate = true
+        border.renderOrder = mesh.renderOrder + 1500
+      }
       uniforms.focus.value = +hit
     }
     birds(t, solo || view ? 0 : detail, camera.position)

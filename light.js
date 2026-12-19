@@ -1,6 +1,9 @@
+import { sunlightGLSL } from './sunlight.js'
+
 // 0 = spherical patch, 1 = bank, 2 = solid cloud core, 3 = island, 4 = sea.
 const common = `
 uniform float horizon,phase,trackLength,kind;
+uniform vec2 painting;
 uniform vec3 sun, motion;
 uniform sampler2D tex;
 varying vec2 st;
@@ -9,14 +12,16 @@ varying vec3 point,nWorld,basis;
 varying vec3 localPoint,localNormal;
 varying float feature;
 #endif
-varying float shadow,density;
+varying float shadow,density,cover,viewFacing;
+varying vec3 away,east,heart;
 `
 
 export const surfaceVS =
   common +
+  sunlightGLSL +
   `
-uniform vec4 casters[CASTERS];
-uniform float anchor;
+uniform highp sampler3D vapour;
+uniform float studio,scattering;
 #ifdef ISLAND
 attribute float part;
 #endif
@@ -37,23 +42,32 @@ float airColumn(vec3 p){
   float drop=clamp(.032*halfRay.y,-.66,.66);
   return exp(clamp(-.032*mid.y,-.49,.49))*(1.+drop*drop/6.+ripple);
 }
-float shade(vec3 p){
-  float block=0.;
-  for(int i=0;i<CASTERS;i++){
-    vec3 v=casters[i].xyz-p;
-    v.z=mod(v.z+.5*trackLength,trackLength)-.5*trackLength;
-    float t=dot(v,sun);
-    float r=casters[i].w;
-    float off=length(v-sun*t);
-    // Wide penumbrae cast by the cloud hearts on the banks below.
-    block+=smoothstep(-.32*r,1.24*r,t)*(1.-smoothstep(.22*r,1.54*r+.08*max(0.,t),off))
-         *(1.-smoothstep(18.,52.,t));
+// Point out of the density field, including neighbouring cloud sheets.
+float mistAt(vec3 uv){
+  vec4 m=textureLod(vapour,uv,1.);
+  return mix(m.r,m.a,studio);
+}
+void insolation(vec3 p) {
+  vec3 q=(p-gridOrigin)*gridScale;
+  vec4 field=exposureAt(q);
+  float light=studio>.5 ? (kind==3.?1.:field.b) : (kind==3.?field.g:field.r);
+  shadow=(1.-light)*scattering;
+  cover=studio>.5?shadow*.57:scattering*(1.-field.a);
+  if(kind==1.||kind==2.){
+    vec3 stride=gridScale*1.44;
+    vec3 x=vec3(stride.x,0.,0.),y=vec3(0.,stride.y,0.),z=vec3(0.,0.,stride.z);
+    away=scattering*vec3(mistAt(q-x)-mistAt(q+x),mistAt(q-y)-mistAt(q+y),mistAt(q-z)-mistAt(q+z));
   }
-  return 1.-exp(-1.26*block);
 }
 void main(){
   st=uv;
+  heart=position;
   basis=normalize(modelMatrix[2].xyz);
+  viewFacing=kind==1.?dot(normalize(cameraPosition-modelMatrix[3].xyz),basis):1.;
+  east=normalize(modelMatrix[0].xyz);
+  if(kind==0.){
+    east=normalize(mat3(modelMatrix)*vec3(cos(painting.y),sin(painting.y),0.));
+  }
   vec3 p=position;
   vec3 nn=kind==2. ? normalize(mix(normal,normalize(position),.78)) : normal;
 #ifdef ISLAND
@@ -88,9 +102,9 @@ void main(){
     point.y+=1.49*sin(A)+.75*cos(B)+.27*sin(h*9.+point.x*.512+phase);
     nWorld=normalize(vec3(-.268*cos(A)-.26*sin(B),1.,-.196*cos(A)+.246*sin(B)));
   }
-  vec3 casterPoint=point;
-  if(kind>0.&&kind<4.) casterPoint.z+=anchor-modelMatrix[3].z;
-  shadow=kind>0. ? shade(casterPoint) : 0.;
+  away=vec3(0.);
+  shadow=0.; cover=0.;
+  if(kind>0.&&scattering>.001)insolation(point);
   density=kind>0. ? airColumn(point) : 1.;
   vec4 clip=projectionMatrix*viewMatrix*vec4(point,1.);
   gl_Position=clip;
@@ -102,8 +116,8 @@ const samplePaint =
   common +
   `
 uniform vec4 weather; // base haze, exposure, blue bounce, lower density
-uniform float amount,stationDepth,studio,weighted;
-uniform sampler2D undercoat;
+uniform float amount,stationDepth,studio,weighted,level,backing;
+uniform sampler2D undercoat,reliefMap;
 vec2 flowingUV(){
   if(kind>1.5)return st;
   vec2 dist=min(st,1.-st);
@@ -132,22 +146,42 @@ float coverage(vec4 ink,vec2 uv,vec3 eye,out float filaments){
 #else
   vec2 edge=min(st,1.-st);
   float a=ink.a;
-  if(kind==2.)a=mix(.846,.934,ink.a);
-  else a*=smoothstep(.0,.009,min(edge.x,edge.y));
+  if(kind==2.)a=mix(.76,.901,ink.a);
+  else a*=smoothstep(.0,kind==0.?.103:.009,min(edge.x,edge.y));
+  if(kind==0.&&level==1.)a*=.345+.655*smoothstep(.28,.854,ink.g/max(ink.a,.01));
   if(kind==1.||kind==2.){
-    float cosV=abs(dot(normalize(nWorld),eye));
+    float facing=dot(normalize(nWorld),eye);
     float close=studio>.5?1.:1.-smoothstep(11.,34.,length(cameraPosition-point));
     filaments=fleck(uv);
-    float broken=clamp(1.-cosV,0.,1.);
+    float broken=1.-min(1.,abs(facing));
     float ragged=filaments+.37*fleck(uv*1.891);
-    cosV+=mix(.29,.773,close)*ragged*broken;
-    // Break up the silhouette at grazing angles.
-    float side=kind==2.?smoothstep(.34,.936,cosV):smoothstep(.187,.629+.139*close,cosV);
+    float side;
     if(kind==1.){
-      float oblique=abs(dot(basis,eye));
-      side=min(side,smoothstep(.118,.517,oblique));
-      side*=1.-.71*smoothstep(.12,.39,broken)*smoothstep(.46,.735,-dot(nWorld,eye)*sign(dot(basis,eye)));
-      a=clamp(a+filaments*a*(1.-a)*1.635*close,0.,1.);
+      // The far side of a fold must taper to zero BEFORE the surface
+      // turns away. A second visible side makes a sharp, doubled rim.
+      float plane=dot(basis,eye);
+      float facingSheet=facing*sign(plane);
+      float taper=facingSheet*(1.+mix(.51,.89,close)*ragged*broken);
+      side=smoothstep(.105,.635+.124*close,taper);
+      // A heavily curved wing can point at the eye even with the sheet
+      // nearly edge-on. Soften that strip using the whole sheet as well.
+      side*=smoothstep(.113,.491,abs(plane));
+      side*=mix(1.,smoothstep(.173,.484,abs(viewFacing)),backing);
+      side*=1.-backing*(1.-smoothstep(-.218,.217,plane));
+      // Filter the matte independently from the paint. Keep the dense
+      // centre and loose cirrus. Subpixel sky flecks must not become ink.
+      float plume=texture2D(reliefMap,uv).a;
+      float rim=backing*(1.-smoothstep(.657,.985,plume));
+      float coat=mix(a,plume,(.29+.185*close)*rim);
+      // Keep translucent paint inside its footprint. The blurred density
+      // can support a fine stroke but cannot fill an empty sky pixel.
+      a=min(coat,1.64*ink.a)*mix(1.,smoothstep(.129,.368,plume),rim);
+      float blue=(ink.b-ink.r)/max(.05,ink.a);
+      float stain=smoothstep(.24,.397,blue)*(1.-smoothstep(.252,.494,ink.g/max(.05,ink.a)));
+      a*=1.-.82*stain*(1.-smoothstep(.707,.969,plume))*backing;
+      a=clamp(a+filaments*a*(1.-a)*.946*close,0.,1.);
+    }else{
+      side=smoothstep(.31,.899,facing*(1.+ragged*broken));
     }
     a*=side*smoothstep(.35,3.46,length(cameraPosition-point));
   }
@@ -181,7 +215,8 @@ void main(){
   // Push low-density paint progressively deeper. Taking the minimum
   // gives a continuous occlusion envelope instead of a binary alpha test.
   float q=(1.-a)/max(a,.012);
-  float z=1./gl_FragCoord.w+min(900.,20.*q*q+4.6*q);
+  // Apply the opacity bias along the ray, independent of view heading.
+  float z=(1.+min(900.,8.5*q*q+3.12*q)/max(length(cameraPosition-point),.001))/gl_FragCoord.w;
   gl_FragDepth=(1.-clipRange.x/z)*clipRange.y/(clipRange.y-clipRange.x);
   // Split track position over two channels so slow motion is continuous.
   float s=clamp((stationDepth+32.)/224.,0.,1.)*255.;
@@ -191,70 +226,164 @@ void main(){
 export const paintFS =
   samplePaint +
   `
-uniform sampler2D front,coverageMap,vista;
+uniform sampler2D front,coverageMap,vista,underMap;
 uniform vec2 resolution, clipRange;
-uniform float guides,detail,focus,proof;
-uniform vec3 frameColor;
+uniform float detail,focus,proof;
+layout(location=1) out vec4 veilInk;
+layout(location=2) out vec4 opticalDepth;
+layout(location=3) out vec4 terrainInk;
 
 // The sea has its own world-space projection. Remove the perspective of
 // two painted strips before draping them over the undulating cloud deck.
-vec4 deckSample(float u,float v,vec2 gx,vec2 gy){
+vec4 deckSample(sampler2D floorMap,sampler2D channelMap,float u,float v,vec2 gx,vec2 gy){
   float row=.542+.719*v;
   float x=.514+u*(row+.035);
-  vec4 a=textureGrad(tex,vec2(x,1.-row),gx,gy);
-  vec4 b=textureGrad(undercoat,vec2(.518+u*.529,.317-v*.551),gx,gy);
+  vec4 a=textureGrad(floorMap,vec2(x,1.-row),gx,gy);
+  vec4 b=textureGrad(channelMap,vec2(.518+u*.529,.317-v*.551),gx,gy);
   return mix(a,b,.56);
 }
-vec4 sea(){
+vec4 sea(sampler2D a1,sampler2D a2){
   vec2 p=vec2(point.x,-point.z);
   float bend=2.4*sin(p.y*6.2831853/trackLength+.76)+.6*cos(p.y*12.566371/trackLength+.32);
-  float u=(p.x-bend)/48.;
+  // Overlap the neighbouring swaths at their frayed edges.
+  float u=(p.x-bend)/29.;
   float v=p.y/trackLength;
-  vec2 g=vec2(u*.55,v*.654);
+  vec2 g=vec2(u*.365,v*.654);
   vec2 gx=dFdx(g),gy=dFdy(g);
-  float q=fract(v+.188);
-  return mix(deckSample(u,q,gx,gy),deckSample(u,q-1.,gx,gy),smoothstep(.364,.636,q));
+  float q=fract(v+.188+.022*sin(u*2.94));
+  float a=fract(u);
+  float b=fract(u+.5)-.5;
+  vec4 one=mix(deckSample(a1,a2,.62*b,q,gx,gy),deckSample(a1,a2,.62*b,q-1.,gx,gy),smoothstep(.327,.673,q));
+  float r=fract(q+.446);
+  float j=.634*(a-.5);
+  vec4 two=mix(deckSample(a1,a2,j,r,gx,gy),deckSample(a1,a2,j,r-1.,gx,gy),smoothstep(.327,.673,r));
+  return mix(one,two,smoothstep(.234,.463,abs(b)));
 }
 float nearSurface(){
   float d=texture2D(front,gl_FragCoord.xy/resolution).x;
   return clipRange.x*clipRange.y/mix(clipRange.y,clipRange.x,d);
 }
-// A low-frequency value from the painting estimates its baked-in light.
-// Retain the brushwork while applying one skylight, sun and cast shadows.
-vec3 lightCloud(vec3 pigment,float low,float relief,vec3 n,vec3 eye){
-  float l=dot(pigment,vec3(.245,.675,.08));
-  float light=smoothstep(.44,.96,l);
-  vec3 blue=mix(vec3(.051,.112,.229),vec3(.313,.517,.711),smoothstep(.068,.54,l));
-  vec3 milk=mix(blue,vec3(1.,.997,1.),smoothstep(.405,.978,l));
-  vec3 c=mix(pigment,milk,weather.z*mix(1.,.53,light));
-  c*=weather.y;
-  c+=vec3(.021,.005,.011)*(1.-light);
-  c+=vec3(.01,.061,.093)*(1.-light)*smoothstep(.05,.42,l);
-  c*=mix(vec3(.67,.804,.91),vec3(1.),smoothstep(.04,.83,st.y));
-  c+=vec3(.04,.021,.008)*light;
-  float up=kind==0. ? .41+.51*st.y : .39+.61*smoothstep(-17.,15.,point.y);
-  float cosL=dot(n,sun);
-  float wrap=clamp(.558+.56*cosL+.105*relief,0.,1.);
-  float forward=pow(max(0.,dot(-eye,sun)),4.);
-  float incidence=clamp(.16+.66*wrap+.19*up+.13*forward,0.,1.);
-  float shade=shadow*(1.-.47*light);
-  float diff=incidence-clamp(low,.18,.9);
-  float weight=kind==0.?.042:kind==4.?.142:.236;
-  float indirect=.25+.75*smoothstep(.035,.34,l);
-  c+=weight*diff*indirect*vec3(1.04,.968,.86);
-  c+=vec3(.042,.04,.031)*smoothstep(.58,.94,l);
-  c*=mix(vec3(.875,.928,.987),vec3(1.077,1.04,1.006),incidence);
-  c*=mix(vec3(1.),vec3(.575,.742,.886),shade);
-  c+=vec3(.013,.036,.058)*(1.-incidence)*(1.-light);
-  if(kind==1.||kind==2.){
-    float scattering=pow(max(0.,1.-abs(dot(eye,n))),3.)*(.24+.76*wrap);
-    c+=vec3(.116,.101,.081)*scattering;
+// White water scatters the same sunlight irrespective of the colour of
+// the source sky. The material stores broad baked light, two slopes and
+// density. Preserve the finer value and colour variation of the brush.
+const vec3 luma=vec3(.245,.675,.08);
+vec3 daylight(){
+  return mix(vec3(1.41,.937,.57),vec3(1.187,1.058,.906),smoothstep(.13,.52,sun.y));
+}
+// Three projections keep the strokes on a closed core readable at
+// the two sides where a single projection collapses to a line.
+vec4 corePaint(sampler2D atlas){
+  vec3 v=heart;
+  vec3 w=pow(abs(v),vec3(4.));
+  w/=max(dot(w,vec3(1.)),.00001);
+  vec2 mid=vec2(.533,.439);
+  return texture2D(atlas,mid+.57*v.zy)*w.x+
+         texture2D(atlas,mid+.63*v.xz)*w.y+
+         texture2D(atlas,mid+.56*v.xy)*w.z;
+}
+vec3 lightCloud(vec3 pigment,vec4 material,vec3 n,vec3 eye,vec2 uv){
+  float l=dot(pigment,luma);
+  float baked=material.r;
+  float brush=clamp(l-baked,-.36,.36);
+  // Recover pigment strength from the interior. The contrast between
+  // the source sky and the alpha edge does not represent cloud relief.
+  float boundary=kind==1.?1.-smoothstep(.19,.901,material.a):0.;
+  float spill=smoothstep(.259,.575,pigment.b-pigment.r)*(1.-smoothstep(.22,.72,l));
+  float reject=max(boundary,spill);
+  brush=mix(brush,clamp(brush,-.058,.105),reject);
+  // Background blue can remain in small notches inside opaque paint.
+  // Use a broader footprint to locate these edges, then compress only
+  // negative contrast. A hard colour key would outline the notch again.
+  if(kind==1.&&backing>0.){
+    float surround=textureLod(reliefMap,uv,3.68).a;
+    float margin=(1.-smoothstep(.736,.99,surround))*backing*smoothstep(.342,.676,baked);
+    float low=min(0.,brush+.019);
+    brush+=margin*(low/(1.-26.*low)-low);
   }
-  float fog=weather.x*(1.12-.28*st.y);
-  vec3 mist=mix(vec3(.47,.675,.848),vec3(.968,.984,1.),smoothstep(.272,.905,l));
+  float veil=1.-smoothstep(.115,.94,material.a);
+  float mu=max(0.,dot(-eye,sun));
+  float forward=.38*pow(mu,5.)+.62*pow(mu,26.);
+  vec2 slope=(material.gb-vec2(128./255.))*2.;
+  vec3 right=normalize(east);
+  vec3 up=cross(basis,right);
+  float cap=smoothstep(.17,.84,st.y);
+  if(kind==0.){
+    // Transport the brush directions over the curved sky.
+    right=normalize(right-n*dot(n,right));
+    up=normalize(cross(n,right));
+    n=normalize(.443*n+(.987*cap-.426)*up+(st.x-.5)*right*1.52);
+  }else if(kind==4.){
+    cap=.58;
+    up=vec3(0.,0.,-1.);
+  }else{
+    // Use the exterior of the whole bank to bridge adjacent paintings.
+    n=normalize(n*.754+.953*away+vec3(0.,.794*(cap-.391),0.));
+  }
+  vec3 face=normalize(n+1.12*(right*slope.x+up*slope.y));
+  float incidence=dot(face,sun);
+  // Follow the projected sun direction a short distance through the
+  // painting. Lobes that reach clear sky first carry a thinner, brighter rim.
+  float lip=0., attenuation=1.;
+  if(kind<1.5){
+    vec2 toLight=vec2(dot(sun,right),dot(sun,up));
+    vec2 d=toLight*clamp(.064*vec2(1./painting.x,1.),vec2(.016),vec2(.085));
+    float edge=textureLod(reliefMap,uv+d*.54,1.).a;
+    float farther=textureLod(reliefMap,uv+d,2.).a;
+    lip=clamp(.16+.91*material.a-.61*edge-.46*farther,0.,1.);
+    lip*=smoothstep(-.62,.31,incidence);
+    if(kind==0. && level>1.5 && level<3.5){
+      // The distant crowns lie outside the valley grid. Integrate a
+      // short path through their own painted density facing the sun.
+      vec2 w=uv+d*2.18;
+      vec2 bounds=min(w,1.-w);
+      float top=textureLod(reliefMap,w,3.).a*smoothstep(.0,.089,min(bounds.x,bounds.y));
+      float thickness=.354*edge+.471*farther+.618*top;
+      float facing=smoothstep(-.66,.52,dot(normalize(nWorld),sun));
+      attenuation=exp(-thickness*mix(.713,.089,facing));
+    }
+  }
+  float crest=clamp(.52+.48*face.y,0.,1.);
+  float direct=smoothstep(-.37,.942,incidence);
+  float open=(1.-shadow)*attenuation;
+  float rim=pow(1.-abs(dot(face,eye)),2.);
+  float glow=forward*(.1+.39*veil+.24*rim);
+  float diffuse=.039+.18*crest+.545*direct*(.41+.59*crest)+.146*crest*cap;
+  diffuse*=.551+.449*cap;
+  float silver=(.146+.57*forward)*veil+glow+.29*rim*(.18+.82*direct);
+  float sunlit=open*diffuse+sqrt(open)*(.083+silver+.494*lip);
+  // Directly facing the sun, shade the gaps between bright lobes.
+  float broad=smoothstep(.23,.96,dot(eye,sun));
+  sunlit*=1.-broad*(.289-.091*lip);
+  if(kind==0.){
+    float lift=smoothstep(.08,.83,st.y);
+    sunlit*=level==4.?.474:mix(.384,1.,lift);
+    if(level==1.)sunlit*=.74;
+  }
+  if(kind==4.)sunlit*=.903;
+
+  // Work in linear light. In deep shadow only a blue skylight and
+  // bounce from the cloud deck remain. A translucent edge also receives
+  // light travelling towards the eye through the bank.
+  float skylight=(1.-.71*cover)*(.27+.55*crest+.18*cap);
+  vec3 ambient=vec3(.013,.041,.128)+skylight*vec3(.078,.239,.495);
+  ambient*=mix(vec3(.963,.921,.902),vec3(1.075,1.109,1.115),smoothstep(.127,.829,sun.y));
+  float relief=clamp(.952+2.94*brush+.517*(baked-.657),.206,1.791);
+  vec3 radiance=ambient*sqrt(relief)+daylight()*sunlit*pow(relief,1.37);
+  vec3 c=sqrt(max(vec3(.001),radiance));
+  vec3 accent=(pigment-l)-vec3(-.101,.007,.251)*(1.-smoothstep(.28,.94,l));
+  c+=.254*accent*(1.-reject);
+  float ice=1.-smoothstep(.143,.969,sunlit*relief);
+  c+=vec3(-.064,-.007,.048)*ice*(.33+.67*smoothstep(.184,.59,c.g));
+  c+=vec3(.124,.041,.006)*smoothstep(.375,.838,sunlit*relief);
+  c+=.102*vec3(1.,.529,.21)*lip*open;
+  c*=mix(1.,weather.y,.61);
+  c+=vec3(.044,.026,.014)*brush;
+  c+=vec3(-.031,.006,.039)*(weather.z-.45)*(1.-open);
+  float localHeight=kind==4.?.5:st.y;
+  float fog=weather.x*(1.12-.28*localHeight);
+  vec3 mist=mix(vec3(.435,.663,.865),vec3(.949,.971,1.),smoothstep(.392,1.06,c.g));
   c=mix(c,mist,fog);
-  c=mix(c,vec3(.61,.814,.937),weather.w*(1.-smoothstep(.0,.48,st.y)));
-  c+=detail*vec3(.033,.023,.012)*light*(1.-.54*st.x);
+  c=mix(c,vec3(.589,.792,.918),weather.w*(1.-smoothstep(.0,.48,localHeight)));
   return c;
 }
 #ifdef ISLAND
@@ -276,6 +405,13 @@ vec3 islandPigment(vec3 painted,float opacity){
   // blend prevents the front elevation from smearing over a sheer cliff.
   vec3 p=localPoint;
   vec3 n=normalize(localNormal);
+  // The original island elevation carries a directional wash. Remove
+  // broad value differences inside each surface type, but retain the
+  // colours of roof tiles, pasture, stone and the drawn window details.
+  float base=texture2D(reliefMap,st).r;
+  float grassLine=smoothstep(land.x-.032,land.x+.023,p.y);
+  float target=mix(.267,.436,grassLine)+.097*smoothstep(land.y-.026,land.y+.014,p.y);
+  painted*=mix(1.,clamp((target+.117)/(base+.117),.647,1.621),.81);
   vec3 weights=pow(abs(n),vec3(3.));
   weights/=max(.001,dot(weights,vec3(1.)));
   vec3 q=p*5.4+vec3(.384,.331,.61)+vec3(.74*p.z,.43*p.x,-.4*p.y);
@@ -297,7 +433,11 @@ vec3 islandPigment(vec3 painted,float opacity){
     // Give projected paint precedence over the high frequency relief.
     float building=smoothstep(land.y-.021,land.y+.013,p.y);
     vec3 continuation=mix(plateau,mix(painted,wall,.27),building);
-    return mix(painted,continuation,side*(.917-.78*building));
+    vec3 surface=mix(painted,continuation,side*(.917-.78*building));
+    // Near a cutout edge the original pigment can contain almost pure
+    // sky colour. Continue the adjacent material right up to the rim.
+    vec3 border=mix(plateau,.681*wall+vec3(.104,.133,.16),building);
+    return mix(border,surface,smoothstep(.219,.827,opacity));
   }
   if(feature<2.5){
     float original=projected*smoothstep(.25,.97,opacity);
@@ -322,19 +462,25 @@ vec3 islandPigment(vec3 painted,float opacity){
 #endif
 
 vec3 lightStone(vec3 pigment,vec3 n,vec3 eye){
-  float l=dot(pigment,vec3(.245,.675,.08));
-  float lit=smoothstep(-.56,1.,dot(sun,n));
-  vec3 c=pigment*weather.y*mix(vec3(.835,.913,1.02),vec3(1.14,1.08,1.035),lit);
-  c*=1.-shadow*vec3(.245,.185,.12);
+  float albedo=dot(pigment,luma);
+  float cosine=dot(n,sun);
+  float receiving=smoothstep(-.15,.17,cosine)*(.31+.69*max(.0,cosine));
+  float occlusion=0.;
 #ifdef ISLAND
-  float occlusion=terrainShadow(localPoint,normalize(localNormal));
-  float weight=.313+.395*lit+.242*smoothstep(.18,.68,n.y);
-  c*=mix(vec3(1.),vec3(.46,.593,.754),occlusion*weight);
+  occlusion=terrainShadow(localPoint,normalize(localNormal));
 #endif
-  c+=vec3(.03,.07,.108)*(1.-lit)*(.71+.29*(1.-l));
-  c+=vec3(.052,.099,.122)*(1.-smoothstep(.11,.52,st.y));
-  vec3 haze=mix(vec3(.41,.66,.86),vec3(.76,.885,.945),smoothstep(.25,.76,l));
-  return mix(c,haze,weather.x*(1.17-.37*st.y));
+  float visible=(1.-occlusion)*(1.-shadow);
+  float up=.5+.5*n.y;
+  float rim=pow(max(0.,1.-abs(dot(n,eye))),2.)*pow(max(0.,-dot(eye,sun)),3.);
+  vec3 sky=vec3(.283,.391,.629)+vec3(.332,.368,.477)*up;
+  vec3 sunlit=daylight()*1.54*receiving*visible;
+  vec3 irradiance=sky*(1.-.263*cover)+sunlit;
+  vec3 c=pigment*weather.y*sqrt(irradiance);
+  c+=vec3(.074,.066,.053)*visible*rim;
+  c+=vec3(.034,.045,.063)*(1.-albedo)*(.884-.58*receiving);
+  c+=vec3(.054,.091,.126)*(1.-smoothstep(.11,.52,st.y));
+  vec3 haze=mix(vec3(.396,.615,.864),vec3(.76,.885,.945),smoothstep(.25,.76,albedo));
+  return mix(c,haze,weather.x*(1.15-.35*st.y));
 }
 
 // The optical path through lower, denser air is longer. Distant paint
@@ -347,7 +493,7 @@ vec3 air(vec3 c,vec3 eye,float distance){
   vec3 haze=mix(vec3(.524,.729,.916),vec3(.77,.882,.984),smoothstep(-.33,.038,-eye.y));
   haze+=sunward*vec3(.21,.138,.057);
   float white=smoothstep(.665,.951,c.g);
-  float strength=(kind==3.?1.:.77-.434*white);
+  float strength=kind==4.?.442:(kind==3.?1.:.723-.409*white);
   return mix(c,haze,extinction*strength);
 }
 
@@ -358,7 +504,7 @@ void main(){
   float distance=length(delta);
   vec3 n=normalize(nWorld);
   if(dot(n,eye)<0.)n=-n;
-  vec4 ink=kind==4.?sea():texture2D(tex,uv,-.29-.28*float(kind==3.));
+  vec4 ink=kind==4.?sea(tex,undercoat):texture2D(tex,uv,-.29-.28*float(kind==3.));
   vec3 pigment=ink.rgb/max(ink.a,.003);
   float flow;
   float a=coverage(ink,uv,eye,flow);
@@ -367,8 +513,14 @@ void main(){
   color=lightStone(islandPigment(pigment,ink.a),n,eye);
 #else
   {
-    vec4 avg=textureLod(tex,uv,5.7);
-    float low=kind==4.?pigment.g:avg.g/max(avg.a,.023);
+    vec4 material=kind==4.?sea(reliefMap,underMap):texture2D(reliefMap,uv);
+    if(kind==2.){
+      vec4 base=corePaint(undercoat);
+      vec4 local=corePaint(tex);
+      float t=smoothstep(.15,.958,local.a);
+      material=mix(corePaint(underMap),corePaint(reliefMap),t);
+      pigment=mix(base.rgb/max(.025,base.a),local.rgb/max(.035,local.a),t);
+    }
     if(kind==1.||kind==2.){
       float close=studio>.5?1.:1.-smoothstep(11.,30.,distance);
       float granulation=flow-fleck(uv+.00781);
@@ -379,8 +531,8 @@ void main(){
       }
     }
     // Evaluate texture gradients before rejecting empty brushwork.
-    if(kind<1.5&&a<=0.&&guides==0.)discard;
-    color=lightCloud(pigment,low,pigment.g-low,n,eye);
+    if(kind<1.5&&a<=0.)discard;
+    color=lightCloud(pigment,material,n,eye,uv);
   }
 #endif
   if(kind>0.&&studio<.5)color=air(color,eye,distance);
@@ -392,7 +544,7 @@ void main(){
     float travel=distance+clamp(.28*(density-1.)*distance,-6.,10.);
     vec3 limit=texture2D(vista,gl_FragCoord.xy/resolution).rgb;
     float end=float(SIGHT)-6.;
-    if(travel>=end&&guides==0.)discard;
+    if(travel>=end)discard;
     float haze=smoothstep(68.,end,travel);
     color=mix(color,limit,haze);
   }
@@ -412,6 +564,56 @@ void main(){
     a*=1.-smoothstep(.078,width+.078,behind)*smoothstep(.51,.95,blocker.r)*smoothstep(.41,2.32,crossing);
   }
 
+  color+=vec3(.12,.081,.02)*focus*ink.a;
+  veilInk=vec4(0.);
+  opticalDepth=vec4(0.);
+  terrainInk=vec4(0.);
+  float alpha=a*amount;
+#ifdef ISLAND
+  if(weighted>.5){
+    terrainInk=vec4(color,alpha);
+    gl_FragColor=vec4(0.);
+    return;
+  }
+#endif
+  if(weighted>.5){
+    // Blend by local optical depth. At intersections, strokes just behind
+    // the dense front gently lose influence as their separation increases.
+    float behind=max(0.,depth-nearSurface());
+    float weight=-log(max(.001,1.-alpha))*exp2(-.79*behind);
+    if(studio<.5){
+      float delta=(depth-nearSurface())*distance/max(.001,depth);
+      behind=max(0.,delta);
+      // Split at the dense surface, in optical depth. A translucent
+      // foreground can cover many distant layers without diluting its
+      // colour in their sum. Keep attenuation independent of the identity
+      // of the sheet that supplied the closest depth.
+      float tau=-log(max(.001,1.-alpha));
+      // Ease the transition across a full bank. A narrow transition
+      // makes a bright outline where one surface overtakes the next.
+      float nearPart=smoothstep(.61,11.2,-delta);
+      float thin=tau*nearPart;
+      float body=tau*(1.-nearPart);
+      veilInk=vec4(color,1.)*thin;
+      opticalDepth=vec4(body);
+      weight=body*exp2(-.49*behind/(1.+.051*behind));
+    }
+    gl_FragColor=vec4(color,1.)*weight;
+  }else gl_FragColor=vec4(color,alpha);
+}`
+// Draw diagnostic lines separately so they cannot brighten or obscure
+// the density buffer. Use the same deformation and the same view depth.
+export const borderFS =
+  common +
+  `
+uniform float guides,studio,proof,allFrames,backing;
+uniform vec3 frameColor;
+uniform vec2 resolution,clipRange;
+uniform sampler2D front;
+void main(){
+  vec3 eye=normalize(cameraPosition-point);
+  vec3 n=normalize(nWorld);
+  float distance=length(cameraPosition-point);
   // Show the actual surface borders, with a fine contrasting keyline.
   vec2 edge=min(st,1.-st);
   vec2 px=edge/max(fwidth(st),vec2(.00001));
@@ -436,22 +638,32 @@ void main(){
     vec2 ticks=abs(fract(g+.5)-.5)/max(fwidth(g),vec2(.0001));
     d=min(d,1.5*min(ticks.x,ticks.y));
   }
-  float mark=guides*(1.-smoothstep(.94,2.32,d));
-  if(kind==3.)mark*=studio>.5?.63:.39;
-  if(kind==4.)mark*=1.-smoothstep(62.,124.,distance);
-  vec3 stroke=mix(frameColor,vec3(.01,.056,.13),smoothstep(.81,1.77,d));
-  color=mix(color,stroke,mark);
-  color+=vec3(.12,.081,.02)*focus*ink.a;
-  float alpha=max(a*amount,mark);
-  if(weighted>.5){
-    // Blend by local optical depth. At intersections, strokes just behind
-    // the dense front gently lose influence as their separation increases.
-    float behind=max(0.,depth-nearSurface());
-    float weight=-log(max(.0005,1.-alpha))*exp2(-.79*behind);
-    weight=max(weight,4.*mark);
-    gl_FragColor=vec4(color,1.)*weight;
-  }else gl_FragColor=vec4(color,alpha);
-}`
+
+  float mark=guides*(1.-smoothstep(.87,2.27,d));
+  if(mark<.008)discard;
+  float raw=texture2D(front,gl_FragCoord.xy/resolution).x;
+  float z=clipRange.x*clipRange.y/mix(clipRange.y,clipRange.x,raw);
+  float behind=distance*(1.-z*gl_FragCoord.w);
+  if(kind==3.){
+    mark*=studio>.5?.69:.52;
+    mark*=1.-smoothstep(.001,.045,behind);
+  }else if(studio<.5 && proof<.5){
+    if(kind==1.){
+      float cosine=dot(basis,eye);
+      mark*=smoothstep(.142,.471,abs(cosine))*smoothstep(.035,.219,abs(dot(n,eye)));
+      mark*=mix(1.,.85,allFrames);
+      mark*=1.-.79*backing*(1.-smoothstep(-.218,.217,cosine));
+    }
+    if(kind==2.)mark*=.29;
+    if(kind==4.)mark*=1.-smoothstep(49.,109.,distance);
+    float dim=kind==0.? .586:.956;
+    mark*=1.-dim*mix(.643,1.,allFrames)*smoothstep(1.19,18.,behind);
+  }
+  vec3 stroke=mix(frameColor,vec3(.01,.049,.11),smoothstep(.852,1.71,d));
+  gl_FragColor=vec4(stroke,mark);
+}
+`
+
 export const quadVS = `
 varying vec2 viewUV;
 varying vec3 worldRay;
@@ -472,14 +684,20 @@ void main(){
   vec3 rd=normalize(worldRay);
   float h=rd.y;
   float v=h+.035*rd.x;
-  vec3 top=mix(vec3(.095,.221,.465),vec3(.047,.109,.25),smoothstep(.235,.492,v));
-  vec3 middle=mix(vec3(.29,.652,.836),vec3(.091,.328,.63),smoothstep(.037,.246,v));
+  vec3 top=mix(vec3(.052,.228,.49),vec3(.029,.108,.269),smoothstep(.235,.492,v));
+  vec3 middle=mix(vec3(.22,.669,.873),vec3(.044,.314,.667),smoothstep(.037,.246,v));
   vec3 c=mix(middle,top,smoothstep(.093,.392,v));
   c=mix(vec3(.783,.89,.975),c,smoothstep(-.035,.131,v));
   c=mix(vec3(.165,.318,.504),c,smoothstep(-.25,-.028,h));
   c+=vec3(.116,.087,.066)*exp(-abs(h-.04)*8.);
   float mu=clamp(dot(rd,sun),0.,1.);
-  c+=vec3(.075,.057,.043)*pow(mu,8.)+vec3(.9,.83,.71)*pow(mu,114.);
+  float low=1.-smoothstep(.117,.435,sun.y);
+  vec3 warm=mix(vec3(1.,.936,.839),vec3(1.,.775,.52),low);
+  c+=vec3(.031,.038,.055)*pow(mu,7.);
+  c=mix(c,vec3(.989,.831,.658),low*.39*pow(mu,5.)*exp(-4.96*abs(h)));
+  c=mix(c,warm,.133*pow(mu,55.)+.426*pow(mu,417.));
+  c+=vec3(.539,.566,.572)*pow(mu,5870.);
+  c=mix(c,vec3(1.,1.,.966),smoothstep(.999981,.999994,mu));
   float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
   if(studio>.5){
     c=mix(vec3(.069,.15,.282),vec3(.296,.498,.715),exp(-dot(viewUV,viewUV)*2.25));
@@ -525,16 +743,36 @@ void main(){
   sky+=.081*max(0.,dot(ray,sun));
   gl_FragColor=vec4(sky,fog*detail);
 }`
-export const glowFS = `
+// Sample sunlight along the visible path to each pixel. A shadow occlusion
+// into the air moves with its bank even when the sun is off screen.
+export const glowFS =
+  sunlightGLSL +
+  `
 varying vec3 worldRay;
 uniform float phase,detail;
 uniform vec3 sun;
+uniform vec2 clipRange,resolution;
+uniform sampler2D front;
 void main(){
-  vec3 rd=normalize(worldRay);
-  vec2 q=rd.xy*abs(sun.z)-sun.xy*(-rd.z);
-  float theta=atan(q.x,-q.y);
-  float ray=.5+.26*sin(17.*theta+.12*sin(phase))+.16*sin(29.*theta)+.08*cos(67.*theta);
-  float cosine=max(0.,dot(rd,sun));
-  float a=.018*pow(cosine,8.)+ray*.043*exp(-pow(abs(theta-.52)*4.,2.))*smoothstep(.37,.9,cosine);
-  gl_FragColor=vec4(1.,.88,.73,a*detail);
+  vec3 ray=normalize(worldRay);
+  float depth=texture2D(front,gl_FragCoord.xy/resolution).r;
+  float reach=length(worldRay)*clipRange.x*clipRange.y/mix(clipRange.y,clipRange.x,depth);
+  float mu=max(0.,dot(ray,sun));
+  float path=min(reach,48.);
+  vec3 origin=(cameraPosition-gridOrigin)*gridScale;
+  vec3 stepDir=ray*gridScale*path/18.;
+  vec3 p=origin+.5*stepDir;
+  float beam=0.;
+  for(int i=0;i<18;i++){
+    beam+=exposureAt(p).r;
+    p+=stepDir;
+  }
+  float low=1.-smoothstep(.14,.45,sun.y);
+  float open=beam/18.;
+  float cosine2=mu*mu;
+  float forward=cosine2*cosine2;
+  float radiance=pow(max(0.,open),1.712)*(.016+.145*forward+.146*pow(mu,33.));
+  float air=radiance*(1.-exp(-.045*path));
+  vec3 hue=mix(vec3(1.,.941,.812),vec3(1.,.762,.517),low);
+  gl_FragColor=vec4(hue,air*detail);
 }`

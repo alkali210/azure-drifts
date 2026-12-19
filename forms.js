@@ -26,7 +26,7 @@ function dome(c) {
 }
 
 function core(c) {
-  const geom = new T.SphereGeometry(0.5, 32, 21)
+  const geom = new T.SphereGeometry(0.5, 48, 32)
   const p = geom.attributes.position,
     tex = geom.attributes.uv,
     seed = c.seed
@@ -36,9 +36,10 @@ function core(c) {
       z = p.getZ(i)
     const q =
       1 +
-      0.08 * Math.sin(11 * x + 6 * z + seed) * Math.cos(y * 9) +
-      0.05 * Math.sin(z * 13 + 17 * y + seed) * Math.cos(15 * x) +
-      0.035 * Math.cos(z * 22 + 29 * x - 13 * y)
+      0.133 * Math.sin(11 * x + 6 * z + seed) * Math.cos(y * 9) +
+      0.08 * Math.sin(z * 13 + 17 * y + seed) * Math.cos(15 * x) +
+      0.053 * Math.cos(z * 22 + 29 * x - 13 * y) +
+      0.028 * Math.cos(49 * x + 20 * z + seed) * Math.sin(57 * y + 7 * z)
     p.setXYZ(i, x * q, y * q, z * q)
     tex.setXY(i, 0.53 + 0.47 * x - 0.12 * z, 0.39 + 0.42 * y + 0.059 * x)
   }
@@ -96,14 +97,18 @@ function shell(c, texture) {
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i),
       y = p.getY(i)
-    const ridge = 0.105 * Math.sin(x * 9 + c.seed + 2 * y) * Math.cos(y * 6 - c.seed)
+    const slopeLimit = Math.min(1, ratio * 2.62)
+    const ridge = slopeLimit * 0.105 * Math.sin(x * 9 + c.seed + 2 * y) * Math.cos(y * 6 - c.seed)
     let z = bend * (0.24 - 3.3 * sq(x) - 2.65 * sq(y) * ratio + ridge)
     if (reliefField) {
       const depth = reliefField[i]
       // Smaller lobes keep the curved return from reading as one smooth arc.
       const ribs = Math.sin(18 * x + 6 * y + c.seed) * Math.cos(12 * y - 5 * x - c.seed)
       const folds = Math.sin(29 * x - 11 * y + 2 * c.seed) * Math.cos(22 * y + 13 * x + c.seed)
-      z = 0.92 * z + Math.min(0.123, ratio * 0.16) * (depth - 0.535) + 0.0147 * ribs + 0.004 * folds
+      z =
+        0.92 * z +
+        Math.min(0.123, ratio * 0.16) * (depth - 0.535) +
+        slopeLimit * (0.0147 * ribs + 0.004 * folds)
     }
     p.setXYZ(i, x, y, z)
   }
@@ -117,11 +122,13 @@ export function buildForm(c, texture) {
   const rotation = new T.Euler(0, 0, 0, 'YXZ')
   let geometry
   if (c.ground) {
-    geometry = grid(120, 100)
+    // Five full repeats with 48 rows each keep the join on a grid line.
+    geometry = grid(174, 240)
     rotation.x = -Math.PI / 2
-    scale.set(410, 216, 1)
+    scale.set(384, 480, 1)
   } else if (!c.alongTrack) {
     geometry = dome(c)
+    rotation.y = -(c.heading ?? 0)
     scale.setScalar(depth)
   } else if (c.island) {
     const model = islandShape(c.id, texture, h / w)

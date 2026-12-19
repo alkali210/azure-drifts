@@ -25,6 +25,15 @@
           </svg>
           <div>Azure Drifts<small>碧 空 云 海</small></div>
         </div>
+        <button id="heading" title="左键水平拖动环顾，按 C 回正" aria-label="回到航行方向 (C)" disabled>
+          <svg viewBox="0 0 122 22" aria-hidden="true">
+            <path
+              d="M1 13l4-3m-4 3 4 3m2-3h43m22 0h43m6 0-4-3m4 3-4 3M13 12v2m12-3v4m12-3v2m12-4v6m24-6v6m12-4v2m12-3v4m12-3v2"
+            />
+            <g id="needle"><path d="M55 19 61 3l6 16-6-4z" fill="currentColor" stroke="none" /></g>
+          </svg>
+          <span>拖动环顾 360°</span>
+        </button>
         <div id="legend" hidden aria-label="按颜色筛选边界"></div>
         <div id="arrange" hidden>
           <label for="spread"
@@ -35,6 +44,21 @@
           <div id="key" hidden aria-label="结构线图例"></div>
         </div>
         <div class="tools">
+          <button
+            id="light"
+            title="日光方向 (L)"
+            aria-label="日光方向 (L)"
+            aria-controls="lighting"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="4.7" />
+              <path
+                d="M12 1v3m0 16v3M1 12h3m16 0h3M4.2 4.2l2.2 2.2m11.2 11.2 2.2 2.2M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"
+              />
+            </svg>
+            <span>日光</span><kbd>L</kbd>
+          </button>
           <button id="spaceView" aria-label="空间查看 (V)" title="空间查看 (V)" aria-pressed="false">
             <svg viewBox="0 0 24 24">
               <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7 4.8l9.3 5.1" />
@@ -49,10 +73,43 @@
           </button>
         </div>
       </header>
+      <aside id="lighting" aria-label="日光方向" hidden>
+        <div class="light-title">
+          <h2>日光方向</h2>
+          <button id="noon" title="恢复默认日光">
+            <svg viewBox="0 0 24 24"><path d="M5 5v5h5M5 10a8 8 0 1 1 1.3 7" /></svg>复位
+          </button>
+        </div>
+        <div class="sun-controls">
+          <svg id="dial" viewBox="-54 -54 108 108" aria-hidden="true">
+            <circle r="44" />
+            <circle r="26" stroke-dasharray="1 4" />
+            <path d="M0 -49v10M0 40v8m-48-48h8m80 0h8" />
+            <g id="cone">
+              <path d="M0 0 -28 -34 A44 44 0 0 1 28 -34Z" fill="#a1deff38" stroke="none" />
+              <path d="M-5 6 0 -8 5 6 0 3Z" fill="#effbff" stroke="none" />
+            </g>
+            <g id="beam">
+              <path d="M0 -8v-30" id="beamPath" stroke="currentColor" opacity=".85" />
+              <circle r="5.5" cy="-38" fill="currentColor" stroke="#fff0c6" id="sunPoint" />
+            </g>
+          </svg>
+          <div>
+            <label for="azimuth">方位角<output for="azimuth" id="azimuthValue"></output></label>
+            <input type="range" id="azimuth" min="-180" max="180" step="1" />
+            <label for="elevation">高度角<output for="elevation" id="elevationValue"></output></label>
+            <input type="range" id="elevation" min="10" max="72" step="1" />
+          </div>
+        </div>
+        <small>航线前方为 0°，拖动太阳或滑杆调光</small>
+      </aside>
       <aside id="guide" hidden>
         <b>操作指南</b>
         <p>沿线航行 / 固定机位 <kbd>M</kbd></p>
-        <p>小幅环顾，松手回正 <kbd>右键拖动</kbd></p>
+        <p>水平环顾 <kbd>左键拖动或 ← →</kbd></p>
+        <p>回到航行方向 <kbd>C</kbd></p>
+        <p>调节日光 <kbd>L</kbd></p>
+        <p>临时探看，松手返回 <kbd>右键拖动</kbd></p>
         <p>播放 / 暂停 <kbd>Space</kbd></p>
         <p>重新开始 <kbd>R</kbd></p>
         <p>切换全屏 <kbd>F</kbd></p>
@@ -60,8 +117,7 @@
         <p>显示分层彩框 <kbd>B</kbd></p>
         <p>空间查看 <kbd>V</kbd></p>
         <p>拖动旋转模型，滚轮缩放</p>
-        <p>云层拆解 <kbd>D</kbd></p>
-        <p>逐层切换 <kbd>←　→</kbd></p>
+        <p>云层拆解 <kbd>D 后按 ← →</kbd></p>
         <p>收起预览 / 返回场景 <kbd>Esc</kbd></p>
       </aside>
       <section id="inspect" hidden>

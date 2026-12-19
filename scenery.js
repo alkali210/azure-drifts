@@ -205,7 +205,16 @@ export function compose(place) {
   for (const [s, x, y, w, h, id, base, rag, gain] of ridges) {
     formation = s
     const side = Math.sign(x)
-    bank(id, s, x, y, w, h, { gain, cool: 0.47, mist: 0.047 })
+    // Shorter relief on the inside bends keeps the crown behind its
+    // side sheets when seen from the far side of the valley.
+    const scale = s === 42 ? 0.852 : 1
+    bank(id, s, x, y, w * scale, h * scale, {
+      gain,
+      cool: 0.47,
+      mist: 0.047,
+      thickness: w * (s === 66 ? 0.41 : s === 42 ? 0.59 : 1),
+      yaw: s === 66 ? -0.817 : undefined,
+    })
     bank(base, s - 3.5, x - side * 2, y - h * 0.264, w * 0.81, h * 0.628, {
       gain: 1.053,
       cool: 0.48,
@@ -229,13 +238,25 @@ export function compose(place) {
     [67, -26, -13, 33, 18, 'roc', 1.05],
     [40, 20, -11, 22, 16, 'ember', 1.06],
     [85, 24, -8, 29, 18, 'rushing', 1.014],
-    [61, -51, 2, 43, 35, 'scarp', 1.035],
+    [61, -51, 2, 43, 35, 'prism', 1.035],
     [7, 51, 4, 53, 41, 'aloft', 1.032],
     [50, 38, -8, 35, 24, 'lagoon', 1.038],
     [9, -34, 4, 39, 30, 'larch', 1.024],
   ]
   for (const [s, x, y, w, h, id, gain] of outcrops) {
-    bank(id, s, x, y, w, h, { gain, mist: 0.052, cool: 0.51 })
+    bank(id, s, x, y, w, h, {
+      gain,
+      mist: 0.052,
+      cool: 0.51,
+      ...(['larch', 'prism', 'aloft', 'lagoon'].includes(id)
+        ? {
+            yaw: -Math.sign(x) * (id === 'aloft' ? 0.891 : 1.27),
+            bend: 0.113,
+            formation: s,
+            thickness: w * (id === 'aloft' ? 0.581 : 0.859),
+          }
+        : {}),
+    })
     bank(
       choose(['wakes', 'breeze', 'brume', 'ravel']),
       s - 2,
@@ -290,30 +311,34 @@ export function compose(place) {
   // Thin cirrus crosses the upper edge of the frame.
   // A thin cloud can go over the traveller while the heavier bodies pass below.
   bank('span', 51, 3.7, 13.3, 48, 5.45, {
-    tilt: -0.64,
-    opacity: 0.25,
+    tilt: -1.35,
+    bend: 0.032,
+    opacity: 0.19,
     angle: 0.105,
     wind: 0.26,
     mist: 0.04,
     gain: 1.16,
   })
   bank('brume', 52, -9.14, 13.1, 27.8, 7.36, {
-    tilt: -0.53,
-    opacity: 0.21,
+    tilt: -1.38,
+    bend: 0.067,
+    opacity: 0.19,
     angle: 0.07,
     wind: 0.35,
     gain: 1.03,
   })
   bank('plume', 0.2, 9, 15.6, 45.2, 6.96, {
-    tilt: -0.58,
-    opacity: 0.205,
+    tilt: -1.26,
+    bend: 0.047,
+    opacity: 0.177,
     angle: 0.105,
     wind: 0.25,
     gain: 1.13,
   })
   bank('wakes', 3.1, 7.8, 15.4, 24.75, 4.36, {
-    tilt: -0.64,
-    opacity: 0.215,
+    tilt: -1.35,
+    bend: 0.039,
+    opacity: 0.204,
     angle: 0.111,
     wind: 0.24,
     gain: 1.115,
@@ -362,6 +387,7 @@ export function compose(place) {
         'roc',
         'hollow',
       ])
+      const insideBend = s === 42 && n === count - 1
       bank(
         index === 2 && n === 3 ? 'opal' : face,
         s - Math.cos(a) * radius,
@@ -370,7 +396,8 @@ export function compose(place) {
         width,
         h * between(0.364, 0.572),
         {
-          yaw: -side * (a + between(-0.185, 0.19)),
+          yaw: -side * (a + between(-0.185, 0.19) + (insideBend ? 0.203 : 0)),
+          thickness: width * (insideBend ? 0.51 : 1),
           tilt: between(-0.36, 0.44),
           angle: between(-0.23, 0.2),
           bend: between(0.16, 0.316),
@@ -547,8 +574,9 @@ export function compose(place) {
       opacity: 0.833,
     })
   }
-  bank('talus', 34.2, -23.47, -0.72, 21.91, 16.48, {
-    yaw: 0.983,
+  bank('talus', 34.2, -23.47, -0.72, 18.47, 13.85, {
+    yaw: 0.789,
+    thickness: 12.7,
     tilt: 0.052,
     angle: -0.113,
     bend: 0.172,
@@ -636,7 +664,7 @@ export function compose(place) {
       },
     )
     bank(
-      s === 42 ? 'lobe' : 'aloft',
+      s === 42 ? 'rainlight' : 'aloft',
       s + 0.074 * w,
       x - side * 0.072 * w,
       y + 0.187 * h,
@@ -670,7 +698,8 @@ export function compose(place) {
       mist: 0.073,
     })
     bank(face, s - 1.53, x + side * 1.35, y + 1.12, 19.47, 17.89, {
-      yaw: -side * 0.358,
+      yaw: -side * (x < 0 ? 0.607 : 0.358),
+      thickness: x < 0 ? 11.83 : 19.47,
       tilt: -0.085,
       bend: 0.163,
       gain: 1.091,
@@ -679,7 +708,7 @@ export function compose(place) {
       flow: 0.0044,
     })
     bank(
-      shade,
+      x < 0 ? 'undertow' : shade,
       s - 2.79,
       x < 0 ? x - 0.58 : x - 0.72,
       y - (x < 0 ? 4.96 : 4.53),
@@ -695,7 +724,8 @@ export function compose(place) {
       },
     )
     if (x < 0) {
-      bank('talus', 71.29, -9.14, 1.52, 11.28, 10.92, {
+      bank('rainlight', 71.29, -9.14, 1.52, 11.28, 10.92, {
+        angle: 0.216,
         yaw: 1.237,
         tilt: 0.08,
         bend: 0.171,
@@ -715,7 +745,8 @@ export function compose(place) {
       })
     }
     bank(x < 0 ? 'brush' : 'roc', s + 2.42, x - side * 1.58, y + (x < 0 ? 1.25 : 2.51), 12.29, 11.94, {
-      yaw: -side * 2.368,
+      yaw: -side * (x > 0 ? 2.558 : 2.368),
+      thickness: x > 0 ? 5.7 : 9.8,
       tilt: 0.129,
       bend: 0.176,
       gain: 1.148,
@@ -776,11 +807,12 @@ export function compose(place) {
     bank(crest, s - 1.6, x + side * 0.69, y + 1.08, w * 1.16, h * 1.02, {
       tilt: -0.163,
       yaw: -side * 0.475,
+      thickness: w * 0.64,
       bend: 0.195,
       gain: 1.085,
       mist: 0.054,
     })
-    bank(body, s - 3.57, x - side * 0.54, y - 2.33, w * 1.093, h * 0.943, {
+    bank(x > 0 ? 'roc' : body, s - 3.57, x - side * 0.54, y - 2.33, w * 1.093, h * 0.943, {
       tilt: 0.21,
       yaw: -side * 0.362,
       bend: 0.137,
@@ -845,10 +877,10 @@ export function compose(place) {
     gain: 1.134,
     mist: 0.09,
   })
-  bank('brume', 16.83, 7.05, 1.86, 8.47, 3.24, {
+  bank('brume', 16.94, 7.45, 1.37, 8.19, 2.78, {
     yaw: -0.616,
     tilt: 0.235,
-    opacity: 0.79,
+    opacity: 0.55,
     wind: 0.115,
     flow: 0.0053,
     gain: 1.081,
@@ -866,7 +898,7 @@ export function compose(place) {
   // Small returns break up the two faces seen at arm's length. Keep the
   // curled rims in front of the large banks, with distant sky in the gaps.
   formation = 71.8
-  bank('leeward', 67.8, -7.98, 0.33, 8.89, 6.16, {
+  bank('brush', 67.8, -7.98, 0.33, 8.89, 6.16, {
     yaw: 0.718,
     tilt: 0.044,
     angle: -0.086,
@@ -941,4 +973,256 @@ export function compose(place) {
   massif('massif', -0.164, -0.014, 0.211, 0.142, 266, { mist: 0.52, cool: 0.65, fog: 0.44, gain: 1.082 })
   massif('aloft', 0.145, -0.017, 0.201, 0.152, 265, { mist: 0.51, cool: 0.58, fog: 0.49, gain: 1.06 })
   massif('spray', 0.113, -0.033, 0.225, 0.066, 264, { mist: 0.41, opacity: 0.85, gain: 1.142 })
+
+  // The return view has its own skyline. Angles point right from the
+  // flight path. Each patch lives in a tangent frame on the sky sphere.
+  const heading = (deg) => (deg * Math.PI) / 180
+  for (let i = 0; i < 41; i++) {
+    const a = 47 + i * 6.65 + between(-2.4, 2.4)
+    const width = between(0.255, 0.592)
+    const cap = between(0.046, 0.129)
+    distance(
+      choose(['hollow', 'massif', 'opal', 'breeze', 'silk', 'threads', 'chalk']),
+      0,
+      -0.042 + between(-0.009, 0.019),
+      width,
+      cap,
+      between(662, 866),
+      {
+        heading: heading(a),
+        gain: 1.056,
+        mist: between(0.467, 0.766),
+        cool: 0.61,
+        fog: 0.741,
+      },
+    )
+  }
+  // Alternate wide openings above the horizon with taller, steeper
+  // crowns. The valley behind the viewer opens towards a low saddle.
+  for (const [a, id, y, w, h, d] of [
+    [55, 'wakes', 0.11, 0.52, 0.102, 392],
+    [63, 'larch', 0.046, 0.67, 0.382, 512],
+    [76, 'massif', -0.016, 0.43, 0.163, 411],
+    [85, 'spray', 0.022, 0.344, 0.162, 357],
+    [96, 'swell', -0.038, 0.588, 0.257, 417],
+    [106, 'prism', 0.067, 0.63, 0.46, 439],
+    [118, 'shards', 0.051, 0.54, 0.19, 328],
+    [127, 'lobe', -0.041, 0.448, 0.214, 373],
+    [143, 'lagoon', 0.074, 0.674, 0.449, 472],
+    [151, 'rainlight', 0.096, 0.797, 0.443, 514],
+    [156, 'opal', 0.052, 0.467, 0.21, 378],
+    [153, 'wakes', 0.115, 0.491, 0.063, 359],
+    [161, 'hollow', -0.024, 0.434, 0.15, 338],
+    [169, 'threads', 0.013, 0.566, 0.12, 377],
+    [177, 'pile', -0.01, 0.601, 0.189, 474],
+    [182, 'spray', -0.031, 0.32, 0.106, 337],
+    [193, 'opal', -0.033, 0.487, 0.225, 344],
+    [200, 'massif', 0.017, 0.629, 0.413, 488],
+    [209, 'rainlight', 0.067, 0.652, 0.507, 441],
+    [211, 'silk', 0.084, 0.68, 0.086, 321],
+    [221, 'ember', -0.043, 0.51, 0.228, 384],
+    [233, 'hollow', -0.012, 0.38, 0.177, 428],
+    [246, 'aloft', 0.039, 0.54, 0.357, 514],
+    [262, 'lobe', 0.105, 0.626, 0.448, 529],
+    [270, 'plume', 0.061, 0.497, 0.113, 421],
+    [278, 'slate', -0.037, 0.413, 0.267, 350],
+    [288, 'massif', -0.025, 0.461, 0.231, 424],
+    [299, 'pile', 0.056, 0.631, 0.41, 466],
+    [310, 'ravel', 0.017, 0.552, 0.128, 337],
+  ])
+    massif(id, 0, y, w, h, d, {
+      heading: heading(a),
+      gain: 1.055,
+      mist: between(0.206, 0.421),
+      fog: 0.475,
+      cool: 0.52,
+    })
+  for (let a = 64; a < 323; a += 37.5) {
+    const side = heading(a)
+    sea(choose(['channel', 'rift']), 0, -0.39, 1.68, 0.876, between(235, 266), {
+      heading: side,
+      gain: 0.856,
+      mist: 0.216,
+      fog: 0.349,
+    })
+    sea(
+      'strata',
+      0,
+      -0.127 + 0.017 * Math.cos(side * 4),
+      0.987,
+      0.142 + 0.052 * Math.sin(side * 2),
+      between(216, 230),
+      { heading: side, mist: 0.389, gain: 0.912, opacity: 0.535 },
+    )
+    sea(
+      choose(['wavelet', 'breeze', 'tassel', 'wakes']),
+      0,
+      -0.097,
+      between(0.34, 0.91),
+      between(0.04, 0.1),
+      213,
+      { heading: side + 0.185, opacity: 0.774, mist: 0.32, gain: 1.09 },
+    )
+  }
+  for (let i = 0; i < 20; i++) {
+    const a = 53 + i * 13.34 + between(-6.5, 6.5)
+    const h = between(0.126, 0.498)
+    high(
+      choose(['plume', 'tassel', 'silk', 'trails', 'wakes', 'brume', 'span']),
+      0,
+      h,
+      between(0.514, 1.284),
+      between(0.068, 0.256),
+      between(1020, 1405),
+      {
+        heading: heading(a),
+        angle: 0.196 * Math.cos(heading(a) * 1.24) + between(-0.084, 0.084),
+        opacity: between(0.146, 0.382),
+        wind: 0.015,
+        shear: 0.037,
+      },
+    )
+  }
+  // Returning faces on the small outcrops are visible when the camera
+  // looks back up the course. Wrap them towards the gap between banks.
+  for (const [s, x, y, w, h, id, tail] of [
+    [21.6, 11.93, 1.93, 17.91, 12.5, 'prism', 'leeward'],
+    [3.7, -12.03, -2.78, 17.2, 10.63, 'undertow', 'roc'],
+    [4.6, 11.8, -5.39, 16.7, 12.57, 'slate', 'talus'],
+    [71.8, -12.6, -0.09, 17.4, 14.05, 'rainlight', 'slate'],
+    [9, -34, 1.3, 38.5, 26.25, 'leeward', 'prism'],
+    [61, -51, -1.5, 40, 33.81, 'brush', 'prism'],
+    [7, 51, 0.6, 45.8, 38.33, 'roc', 'massif'],
+    [50, 38, -9.2, 31, 19.4, 'rushing', 'sunward'],
+    [85, 24, -10.1, 28, 16.2, 'sunward', 'lobe'],
+    [40, 20, -13, 21.2, 14.6, 'prism', 'undertow'],
+    [21, -23, -12.96, 31.8, 15.5, 'opal', 'hollow'],
+    [67, -26, -15, 29, 17.59, 'talus', 'prism'],
+  ]) {
+    formation = s
+    const side = Math.sign(x)
+    const rear = (face, back, across, lift, span, rise, yaw, tilt, angle = 0, opacity = 1) =>
+      bank(face, s + w * back, x - side * w * across, y + h * lift, w * span, h * rise, {
+        yaw: -side * yaw,
+        thickness: w * span * (w < 19 || (s === 9 && face === id) ? 0.676 : 1),
+        tilt,
+        angle,
+        bend: 0.141,
+        opacity,
+        mist: 0.076,
+        gain: 1.066,
+      })
+    if (s === 7 || s === 9) rear(id, 0.224, 0.01, 0.115, 0.832, 0.765, 2.302, -0.095, side * 0.055)
+    else rear(id, 0.224, 0.01, 0.115, 0.955, 0.916, 2.85, -0.095, side * 0.055)
+    rear(tail, 0.132, 0.203, -0.076, 0.773, 0.726, 2.165, 0.028, -side * 0.075)
+    rear(choose(['slate', 'hollow', 'lagoon', 'brush']), 0.232, 0.065, -0.274, 0.837, 0.456, 2.624, 0.369)
+    if (w < 19) {
+      rear(x < 0 ? 'sunward' : 'brush', 0.249, 0.115, 0.086, 0.495, 0.466, 2.837, 0.117, side * 0.15)
+      rear(
+        choose(['brume', 'frost', 'breeze']),
+        0.287,
+        0.14,
+        -0.119,
+        0.706,
+        0.234,
+        2.623,
+        0.24,
+        side * 0.126,
+        0.728,
+      )
+      rear(
+        x < 0 ? 'massif' : s === 21.6 ? 'lobe' : 'talus',
+        0.047,
+        0.187,
+        0.081,
+        0.536,
+        0.642,
+        1.562,
+        0.075,
+        side * 0.082,
+      )
+      rear(
+        choose(['spray', 'breeze', 'ravel']),
+        0.02,
+        0.225,
+        -0.144,
+        0.585,
+        0.212,
+        1.831,
+        0.167,
+        -side * 0.017,
+        0.717,
+      )
+    }
+  }
+  formation = 21.6
+  bank('aloft', 25.63, 15.74, 2.31, 10.91, 8.67, { yaw: -2.81, tilt: 0.139, bend: 0.128, gain: 1.046 })
+  bank('rushing', 25.17, 10.67, -4.79, 17.17, 11.45, { yaw: -2.52, tilt: 0.215, bend: 0.153, gain: 1.066 })
+  bank('spray', 26.42, 9.14, -1.97, 12.35, 4.18, {
+    yaw: -2.28,
+    tilt: 0.316,
+    bend: 0.079,
+    opacity: 0.73,
+    gain: 1.04,
+  })
+  // A few mid-distance foothills in the gaps between the main peaks.
+  // Leave the skyline visible above their leeward slopes.
+  for (const [x, s, y, w, h, face, flank] of [
+    [52, 36, -10.6, 28.5, 18.4, 'hollow', 'ember'],
+    [58, 51, -8.7, 22.8, 12.3, 'talus', 'brush'],
+    [54, 75, -10.8, 38.2, 21.9, 'slate', 'lobe'],
+    [-47, 43, -9.2, 26.5, 14.7, 'brush', 'opal'],
+    [-55, 77, -9.6, 19.8, 13.4, 'leeward', 'rainlight'],
+  ]) {
+    const side = Math.sign(x)
+    formation = s + 0.14
+    bank(face, s, x, y, w, h, { yaw: -side * 1.374, bend: 0.118, tilt: 0.247, mist: 0.134, gain: 1.042 })
+    bank(flank, s - w * 0.275, x - side * 4, y - 0.17 * h, w * 0.68, h * 0.81, {
+      yaw: -side * 2.201,
+      bend: 0.185,
+      tilt: 0.163,
+      mist: 0.145,
+      gain: 1.068,
+    })
+    bank(
+      choose(['silk', 'brume', 'tassel']),
+      s + 0.07 * w,
+      x - side * 6,
+      y - h * 0.042,
+      w * 0.78,
+      h * 0.214,
+      { yaw: -side * 1.435, bend: 0.071, angle: 0.115 * side, mist: 0.14, opacity: 0.74, gain: 1.08 },
+    )
+  }
+  formation = 50
+  bank('prism', 44.78, 33.08, -9.49, 19.67, 14.21, { yaw: -1.815, tilt: 0.284, bend: 0.164, gain: 1.053 })
+  bank('spray', 42.92, 32.37, -6.93, 18.33, 5.29, { yaw: -1.934, bend: 0.064, angle: -0.066, opacity: 0.73 })
+  formation = 61
+  bank('lagoon', 58.36, -47.15, 4.81, 24.22, 21.63, { yaw: 1.571, tilt: -0.088, bend: 0.144, gain: 1.05 })
+  bank('shards', 58.73, -44.16, 6.48, 17.28, 6.75, {
+    yaw: 1.524,
+    bend: 0.111,
+    angle: 0.071,
+    gain: 1.087,
+    opacity: 0.782,
+  })
+  formation = 71.8
+  bank('opal', 66.36, -13.72, -6.38, 19.22, 6.37, {
+    yaw: 0.392,
+    tilt: 0.433,
+    bend: 0.09,
+    gain: 1.089,
+    opacity: 0.819,
+  })
+  // Keep the windswept paint on the inside of the left bank. The
+  // broken outer crown stays visible at grazing angles from the valley.
+  formation = 61
+  bank('scarp', 58.83, -43.85, 1.23, 23.26, 17.5, {
+    yaw: 1.301,
+    tilt: 0.181,
+    angle: 0.158,
+    bend: 0.095,
+    opacity: 0.726,
+    gain: 1.039,
+  })
 }
