@@ -8,7 +8,7 @@
 
 ## 本地运行
 
-需要 Node.js 22.12+，建议使用 Chromium。
+需要 Node.js 22.12+ 和支持 WebGL 2 的浏览器。
 
 ```bash
 npm ci
@@ -61,3 +61,7 @@ URL 参数支持 `?t=<秒>&yaw=<角度>`（`t` 为 `0`–`60`，`yaw` 可选）�
 - 构图与云片堆叠思路参考 [Cygames 制作记事](https://magazine.cygames.co.jp/ja/archives/41937337/)（[云片堆叠示意](https://cms-assets.nilto.com/spaces/1471520280/media/1930511505/_/6895ed173e70.png)）以及 [Granblue Fantasy](https://granbluefantasy.com/ja/world/) / [Relink](https://relink.granbluefantasy.jp/world/)。
 - 云层与贴图素材由本地 ComfyUI 生成（Krea 2 Turbo、Anima，搭配 [heathcliff01](https://civitai.com/models/22800?modelVersionId=3090945)、[Azriaelis](https://civitai.com/models/2743862?modelVersionId=3340864) LoRA）。
 - 展示视频配乐使用了 [VSCO 2 Community Edition](https://versilian-studios.com/vsco-community/)（CC0）采样。
+
+## License
+
+[MIT](LICENSE)
